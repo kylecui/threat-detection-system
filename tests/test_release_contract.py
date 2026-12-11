@@ -91,6 +91,7 @@ class ReleaseArchiveContractTest(unittest.TestCase):
             self.assertIn("scripts/compose-runtime.sh", manifest_paths)
             self.assertIn("docker/53-sentinel-host-investigation.sql", manifest_paths)
             self.assertIn("docker/54-security-reports.sql", manifest_paths)
+            self.assertIn("docker/58-device-telemetry-summary.sql", manifest_paths)
             self.assertNotIn("scripts/wo08_site_load.py", manifest_paths)
             self.assertIn("services/tire/reporters/fonts/tds-report-sans.ttf", manifest_paths)
             self.assertIn("services/tire/reporters/fonts/OFL.txt", manifest_paths)
@@ -635,6 +636,7 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertEqual(len({target for _, target in mounts}), len(mounts))
         self.assertIn(("port_weights_migration.sql", "03-port-weights.sql"), mounts)
         self.assertNotIn(("03-port-weights.sql", "03-port-weights.sql"), mounts)
+        self.assertIn(("58-device-telemetry-summary.sql", "58-device-telemetry-summary.sql"), mounts)
         for table in (
             "port_risk_configs",
             "whitelist_config",
@@ -657,6 +659,15 @@ class ReleaseContractTest(unittest.TestCase):
             execution.index("validate_postgres_init_scripts"),
             execution.index("prepare_rollback"),
         )
+
+    def test_device_telemetry_summary_is_selected_for_the_release(self) -> None:
+        specification = importlib.util.spec_from_file_location(
+            "release_contract_selection", ROOT / "scripts/pack_release.py"
+        )
+        assert specification is not None and specification.loader is not None
+        packer = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(packer)
+        self.assertIn(Path("docker/58-device-telemetry-summary.sql"), packer.release_files())
 
     def test_runtime_secrets_and_notification_provider_settings_are_packaged(self) -> None:
         template = (ROOT / ".env.example").read_text(encoding="utf-8")

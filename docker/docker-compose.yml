@@ -106,6 +106,7 @@ services:
       - ./55-overview-concurrent-writes.sql:/docker-entrypoint-initdb.d/55-overview-concurrent-writes.sql
       - ./56-report-alert-json-parallel-safety.sql:/docker-entrypoint-initdb.d/56-report-alert-json-parallel-safety.sql
       - ./57-device-telemetry-indexes.sql:/docker-entrypoint-initdb.d/57-device-telemetry-indexes.sql
+      - ./58-device-telemetry-summary.sql:/docker-entrypoint-initdb.d/58-device-telemetry-summary.sql
       - ./emqx-ingestion-bootstrap.sql:/run/tds-emqx-bootstrap.sql:ro
     networks:
       - threat-detection-network

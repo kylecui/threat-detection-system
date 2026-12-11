@@ -51,9 +51,10 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
             "55-overview-concurrent-writes.sql",
             "56-report-alert-json-parallel-safety.sql",
             "57-device-telemetry-indexes.sql",
+            "58-device-telemetry-summary.sql",
         ):
             sql = (ROOT / "docker" / name).read_text(encoding="utf-8")
-            self.assertIn("INSERT INTO tds_schema_migrations", sql, name)
+            self.assertRegex(sql, r"\bINSERT INTO (?:public\.)?tds_schema_migrations\b", name)
             self.assertIn(f"VALUES ('{name}')", sql, name)
             self.assertIn("ON CONFLICT (migration_name) DO NOTHING", sql, name)
 
@@ -68,6 +69,15 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
         self.assertIn("ADD COLUMN IF NOT EXISTS customer_id", migration)
         self.assertIn("ADD COLUMN IF NOT EXISTS next_retry_at", migration)
         self.assertIn("idx_notifications_retry_due", migration)
+
+    def test_device_telemetry_summary_runs_after_its_indexes(self) -> None:
+        compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        name = "58-device-telemetry-summary.sql"
+        previous = "57-device-telemetry-indexes.sql"
+        self.assertIn(f"./{name}:/docker-entrypoint-initdb.d/{name}", compose)
+        self.assertLess(compose.index(previous), compose.index(name))
+        self.assertLess(installer.index(previous), installer.index(name))
 
     def test_emqx_authentication_is_part_of_fresh_install_and_upgrade(self) -> None:
         compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")

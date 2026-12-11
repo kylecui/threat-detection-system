@@ -26,27 +26,12 @@ public class DeviceTelemetryRepository {
             WHERE dcm.id IN (:ids)
             """;
 
-    // Equal lower and upper row bounds keep the device key in the ordered index path.
-    // Ordinary equality lets PostgreSQL drop the prefix from ORDER BY and favor a time-only index.
     private static final String ATTACK_SQL = """
-            SELECT dcm.id, atk.event_timestamp AS last_attack_at, ing.received_at AS last_ingested_at,
-                   recent.total + delayed.total AS attack_events_24h, thr.assessment_time AS last_threat_at
+            SELECT dcm.id, summary.last_attack_at, summary.last_ingested_at, summary.last_threat_at,
+                   recent.total + delayed.total AS attack_events_24h
             FROM device_customer_mapping dcm
-            LEFT JOIN LATERAL (
-                SELECT event_timestamp
-                FROM attack_events
-                WHERE (customer_id, UPPER(dev_serial)) >= (dcm.customer_id, UPPER(dcm.dev_serial))
-                  AND (customer_id, UPPER(dev_serial)) <= (dcm.customer_id, UPPER(dcm.dev_serial))
-                ORDER BY customer_id, UPPER(dev_serial), event_timestamp DESC, id DESC LIMIT 1
-            ) atk ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT received_at
-                FROM attack_events
-                WHERE (customer_id, UPPER(dev_serial)) >= (dcm.customer_id, UPPER(dcm.dev_serial))
-                  AND (customer_id, UPPER(dev_serial)) <= (dcm.customer_id, UPPER(dcm.dev_serial))
-                  AND received_at IS NOT NULL
-                ORDER BY customer_id, UPPER(dev_serial), received_at DESC LIMIT 1
-            ) ing ON TRUE
+            LEFT JOIN device_telemetry_summary summary
+              ON summary.customer_id = dcm.customer_id AND summary.dev_serial_upper = UPPER(dcm.dev_serial)
             CROSS JOIN LATERAL (
                 SELECT COUNT(*) AS total
                 FROM attack_events
@@ -62,42 +47,6 @@ public class DeviceTelemetryRepository {
                   AND received_at >= NOW() - INTERVAL '24 hours'
                   AND received_at - event_timestamp > INTERVAL '24 hours'
             ) delayed
-            LEFT JOIN LATERAL (
-                -- For a complete small history, probe assessments only for the device's known MACs.
-                WITH first_attacks AS MATERIALIZED (
-                    SELECT attack_mac
-                    FROM attack_events
-                    WHERE (customer_id, UPPER(dev_serial)) >= (dcm.customer_id, UPPER(dcm.dev_serial))
-                      AND (customer_id, UPPER(dev_serial)) <= (dcm.customer_id, UPPER(dcm.dev_serial))
-                    ORDER BY customer_id, UPPER(dev_serial), event_timestamp DESC, id DESC LIMIT 65
-                )
-                SELECT CASE WHEN (SELECT COUNT(*) FROM first_attacks) < 65 THEN (
-                    SELECT MAX(last_match.assessment_time)
-                    FROM (SELECT DISTINCT attack_mac FROM first_attacks) macs
-                    CROSS JOIN LATERAL (
-                        SELECT ta.assessment_time
-                        FROM threat_assessments ta
-                        WHERE (ta.customer_id, ta.attack_mac) >= (dcm.customer_id, macs.attack_mac)
-                          AND (ta.customer_id, ta.attack_mac) <= (dcm.customer_id, macs.attack_mac)
-                        ORDER BY ta.customer_id, ta.attack_mac, ta.assessment_time DESC LIMIT 1
-                    ) last_match
-                ) ELSE (
-                    SELECT ta.assessment_time
-                    FROM threat_assessments ta
-                    WHERE ta.customer_id = dcm.customer_id
-                      AND EXISTS (
-                          SELECT 1 FROM attack_events ae
-                          WHERE (UPPER(ae.dev_serial), ae.customer_id, ae.attack_mac) >=
-                                (UPPER(dcm.dev_serial), dcm.customer_id, ta.attack_mac)
-                            AND (UPPER(ae.dev_serial), ae.customer_id, ae.attack_mac) <=
-                                (UPPER(dcm.dev_serial), dcm.customer_id, ta.attack_mac)
-                          ORDER BY UPPER(ae.dev_serial), ae.customer_id, ae.attack_mac, ae.event_timestamp DESC
-                          LIMIT 1 OFFSET 0
-                      )
-                    ORDER BY ta.assessment_time DESC LIMIT 1
-                ) END AS assessment_time
-                WHERE atk.event_timestamp IS NOT NULL
-            ) thr ON TRUE
             WHERE dcm.id IN (:ids)
             """;
 
