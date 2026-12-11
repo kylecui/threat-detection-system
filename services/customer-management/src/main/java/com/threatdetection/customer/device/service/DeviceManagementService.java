@@ -12,7 +12,8 @@ import com.threatdetection.customer.device.exception.DeviceQuotaExceededExceptio
 import com.threatdetection.customer.device.model.DeviceMapping;
 import com.threatdetection.customer.device.repository.DeviceMappingRepository;
 import com.threatdetection.customer.device.repository.DeviceTelemetryRepository;
-import com.threatdetection.customer.device.repository.DeviceTelemetryRepository.Snapshot;
+import com.threatdetection.customer.device.repository.DeviceTelemetryRepository.AttackSnapshot;
+import com.threatdetection.customer.device.repository.DeviceTelemetryRepository.Heartbeat;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.concurrent.Semaphore;
+import java.util.function.Function;
 
 /**
  * 设备绑定管理服务
@@ -230,8 +232,10 @@ public class DeviceManagementService {
                     customerId, pageable);
         }
 
-        Map<Long, Snapshot> telemetry = loadTelemetry(devices.getContent());
-        return devices.map(mapping -> toResponse(mapping, telemetry.get(mapping.getId())));
+        List<Long> ids = devices.getContent().stream().map(DeviceMapping::getId).toList();
+        Map<Long, Heartbeat> heartbeats = readTelemetry(ids, "heartbeat", deviceTelemetryRepository::loadHeartbeats);
+        Map<Long, AttackSnapshot> attacks = loadAttackTelemetry(ids);
+        return devices.map(mapping -> toResponse(mapping, heartbeats.get(mapping.getId()), attacks.get(mapping.getId())));
     }
 
     /**
@@ -248,8 +252,9 @@ public class DeviceManagementService {
             throw new DeviceNotFoundException(devSerial);
         }
 
-        Snapshot telemetry = loadTelemetry(List.of(mapping)).get(mapping.getId());
-        return toResponse(mapping, telemetry);
+        List<Long> ids = List.of(mapping.getId());
+        Heartbeat heartbeat = readTelemetry(ids, "heartbeat", deviceTelemetryRepository::loadHeartbeats).get(mapping.getId());
+        return toResponse(mapping, heartbeat, loadAttackTelemetry(ids).get(mapping.getId()));
     }
 
     @org.springframework.beans.factory.annotation.Value("${device.event-page-count-limit:10000}")
@@ -548,35 +553,45 @@ public class DeviceManagementService {
         }
     }
 
-    private Map<Long, Snapshot> loadTelemetry(List<DeviceMapping> mappings) {
-        // Optional enrichment never queues behind other telemetry reads.
-        if (mappings.isEmpty() || !telemetryPermits.tryAcquire()) {
+    private Map<Long, AttackSnapshot> loadAttackTelemetry(List<Long> ids) {
+        if (ids.isEmpty() || !telemetryPermits.tryAcquire()) {
             return Map.of();
         }
         try {
-            return deviceTelemetryRepository.load(mappings.stream().map(DeviceMapping::getId).toList());
-        } catch (TransactionTimedOutException error) {
-            log.debug("Device telemetry transaction timed out");
-            return Map.of();
-        } catch (DataAccessException error) {
-            if (error instanceof QueryTimeoutException
-                    || error.getMostSpecificCause() instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
-                log.debug("Device telemetry exceeded its SQL budget");
-                return Map.of();
-            }
-            throw error;
+            return readTelemetry(ids, "attack", deviceTelemetryRepository::loadAttacks);
         } finally {
             telemetryPermits.release();
         }
     }
 
-    private DeviceMappingResponse toResponse(DeviceMapping mapping, Snapshot telemetry) {
-        Snapshot data = telemetry == null ? Snapshot.empty() : telemetry;
+    private <T> Map<Long, T> readTelemetry(List<Long> ids, String kind,
+                                          Function<List<Long>, Map<Long, T>> read) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return read.apply(ids);
+        } catch (TransactionTimedOutException error) {
+            log.debug("Device telemetry transaction timed out ({})", kind);
+            return Map.of();
+        } catch (DataAccessException error) {
+            if (error instanceof QueryTimeoutException
+                    || error.getMostSpecificCause() instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
+                log.debug("Device telemetry exceeded its SQL budget ({})", kind);
+                return Map.of();
+            }
+            throw error;
+        }
+    }
+
+    private DeviceMappingResponse toResponse(DeviceMapping mapping, Heartbeat heartbeat, AttackSnapshot attack) {
+        AttackSnapshot data = attack == null ? AttackSnapshot.empty() : attack;
+        Instant lastHeartbeatAt = heartbeat == null ? null : heartbeat.reportTime();
         boolean active = Boolean.TRUE.equals(mapping.getIsActive());
         Instant now = Instant.now();
 
-        Instant lastIngestedAt = latest(data.lastHeartbeatAt(), data.lastIngestedAt());
-        String heartbeatState = telemetryPolicy.heartbeatState(active, data.lastHeartbeatAt(), now);
+        Instant lastIngestedAt = latest(lastHeartbeatAt, data.lastIngestedAt());
+        String heartbeatState = telemetryPolicy.heartbeatState(active, lastHeartbeatAt, now);
         String dataActivityState = telemetryPolicy.dataActivityState(active, lastIngestedAt, now);
         // Backward-compatible alias for existing API consumers. New clients should use heartbeatState.
         String connectionState = heartbeatState;
@@ -584,7 +599,7 @@ public class DeviceManagementService {
         String pipelineState;
         if (!active) {
             pipelineState = "DISABLED";
-        } else if (data.lastHeartbeatAt() == null && data.lastAttackAt() == null) {
+        } else if (lastHeartbeatAt == null && data.lastAttackAt() == null) {
             pipelineState = "WAITING_FOR_DATA";
         } else if (data.lastAttackAt() == null) {
             pipelineState = "NO_ATTACK_DATA";
@@ -598,8 +613,8 @@ public class DeviceManagementService {
 
         return DeviceMappingResponse.fromEntity(
                 mapping,
-                data.realHostCount(),
-                data.lastHeartbeatAt(),
+                heartbeat == null ? null : heartbeat.realHostCount(),
+                lastHeartbeatAt,
                 data.lastAttackAt(),
                 lastIngestedAt,
                 data.attackEvents24h(),

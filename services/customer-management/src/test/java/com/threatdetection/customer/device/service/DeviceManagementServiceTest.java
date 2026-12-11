@@ -23,7 +23,7 @@ import static org.mockito.Mockito.when;
 
 class DeviceManagementServiceTest {
     @Test
-    void postgresCancellationKeepsTheBindingPageAndTheNextReadCanEnrichIt() {
+    void attackCancellationKeepsHeartbeatAndTheNextReadCanEnrichTheBinding() {
         DeviceMappingRepository mappings = mock(DeviceMappingRepository.class);
         DeviceTelemetryRepository telemetry = mock(DeviceTelemetryRepository.class);
         CustomerRepository customers = mock(CustomerRepository.class);
@@ -36,15 +36,26 @@ class DeviceManagementServiceTest {
         when(mappings.findByCustomerIdAndIsActiveTrueAndUnbindTimeIsNull("test-customer", pageable))
                 .thenReturn(new PageImpl<>(List.of(mapping), pageable, 1));
         Instant heartbeat = Instant.now();
-        when(telemetry.load(List.of(7L)))
+        Instant attack = heartbeat.minusSeconds(5);
+        when(telemetry.loadHeartbeats(List.of(7L)))
+                .thenReturn(Map.of(7L, new DeviceTelemetryRepository.Heartbeat(heartbeat, 8)));
+        when(telemetry.loadAttacks(List.of(7L)))
                 .thenThrow(new DataAccessResourceFailureException("Cancelled", new SQLException("timeout", "57014")))
-                .thenReturn(Map.of(7L, new DeviceTelemetryRepository.Snapshot(heartbeat, 8, null, null, 0, null)));
+                .thenReturn(Map.of(7L, new DeviceTelemetryRepository.AttackSnapshot(attack, attack, 1, null)));
 
         var degraded = service.getCustomerDevices("test-customer", null, pageable);
         assertEquals(1, degraded.getTotalElements());
         assertEquals("test-device", degraded.getContent().getFirst().getDevSerial());
-        assertNull(degraded.getContent().getFirst().getLastHeartbeatAt());
-        assertEquals(heartbeat, service.getCustomerDevices("test-customer", null, pageable)
-                .getContent().getFirst().getLastHeartbeatAt());
+        var row = degraded.getContent().getFirst();
+        assertEquals(heartbeat, row.getLastHeartbeatAt());
+        assertEquals(8, row.getRealHostCount());
+        assertEquals("ONLINE", row.getHeartbeatState());
+        assertEquals(heartbeat, row.getLastIngestedAt());
+        assertNull(row.getLastAttackAt());
+
+        var recovered = service.getCustomerDevices("test-customer", null, pageable).getContent().getFirst();
+        assertEquals(heartbeat, recovered.getLastHeartbeatAt());
+        assertEquals(attack, recovered.getLastAttackAt());
+        assertEquals(1L, recovered.getAttackEvents24h());
     }
 }
