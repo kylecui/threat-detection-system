@@ -44,6 +44,9 @@ FRONTEND_FILES = {
     "frontend/.env.production",
     "frontend/Dockerfile",
     "frontend/default.conf",
+    "frontend/https.conf",
+    "frontend/locations.conf",
+    "frontend/precompress.mjs",
     "frontend/index.html",
     "frontend/nginx.conf",
     "frontend/package-lock.json",
@@ -62,6 +65,7 @@ INSTALL_FILES = {
     "deploy/systemd/threat-detection-runtime-watchdog.timer",
     "scripts/prepare_release_env.py",
     "scripts/verify_release_state.py",
+    "scripts/validate_ingress_tls.py",
     "scripts/compose-runtime.sh",
     "scripts/runtime-watchdog.sh",
     "scripts/tdsdiag.sh",
@@ -124,7 +128,14 @@ def iter_tree(relative_root: str):
 
 def compose_runtime_files() -> set[Path]:
     compose = ROOT / "docker" / "docker-compose.yml"
-    required = {Path("docker/docker-compose.yml"), Path("docker/docker-compose.control.yml")}
+    required = {
+        Path("docker/docker-compose.yml"),
+        Path("docker/docker-compose.control.yml"),
+        Path("docker/docker-compose.ingress-tls.yml"),
+        Path("docker/docker-compose.web-tls.yml"),
+        Path("docker/emqx-ingestion.acl.conf"),
+        Path("docker/emqx-ingestion-bootstrap.sql"),
+    }
     for line in compose.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped.startswith("- ./") or ":/docker-entrypoint-initdb.d/" not in stripped:
@@ -247,6 +258,15 @@ def build() -> Path:
     notes_path.write_text(
         f"""# Threat Detection System {VERSION}
 
+- Security report center adds UTC weekly, monthly and custom posture reports, host review, independent HTML/PDF exports and scheduled generation. Existing customer webhooks can receive summaries and authenticated report links.
+- Risk triage uses one tenant-scoped aggregation and a short Redis cache to rank customer workloads. Migration 54 adds report history, schedule and delivery state.
+- Migration 53 unifies V1/V2 attack and heartbeat records with the five V2 Kafka event types. Sniffer and high-severity endpoint events create scoped alerts, and the background traffic baseline retains the original messages.
+- Host investigation and asset inventory show offline MAC vendors, asset notes, APT history and a unified event timeline. The existing control workspace opens for an authorized, ready device. Data-plane block and redirect creation depends on the configuration platform's command contract.
+- The 51 and 52 PostgreSQL migrations create native monthly event partitions, verify copied rows before replacing the legacy heaps, and backfill the overview read models. Existing PostgreSQL volumes are retained.
+- Overview snapshots use scoped Redis cache entries and bounded parallel reads. Web assets include precompressed gzip files. Set `VITE_ASSET_BASE_URL` at image build time for a CDN, or enable the optional web TLS overlay through `FRONTEND_HTTPS_ENABLED`.
+- Management, database, caching, Kafka and internal service ports now stay inside the Compose network. Test sites keep the existing 1883/9080 collectors by default. Set `INGRESS_TLS_ENABLED=true` in the retained host environment to enable the TLS data-plane overlay and scoped MQTT credentials.
+- PostgreSQL, Redis, EMQX, Flink and application resource settings use host environment variables. The upgrade retains existing data volumes and the independent device-control configuration.
+- V2 heartbeats use a bounded worker queue and PostgreSQL batch upserts with shared MQTT subscriptions. The gateway uses short-lived Redis authorization snapshots and atomic user/IP rate buckets.
 - The production frontend workspace has been merged across threat operations, platform operations, asset governance and system configuration, with consistent information hierarchy, responsive spacing, tables, empty states and feedback while preserving existing routes, permissions and API contracts.
 - Login and first-administrator bootstrap follow the client reference with a light gray-blue background, a pale-blue brand column and a white form column in one centered card. Narrow screens stack the columns vertically, all authentication states retain their existing behavior, and the login's local light theme preserves the user's workspace theme preference.
 - Login button hover text now meets the contrast requirement, and holding Space or Enter on a password-visibility button toggles once while keeping keyboard focus and the original password value.
@@ -276,7 +296,7 @@ def build() -> Path:
 - TIRE resolves effective LLM settings at report time through a token-protected internal API, with a short cache and bounded stale fallback; when the configured bridge is unavailable without a valid cache it fails closed to template-only reports instead of reusing local or environment credentials. Persisted LLM API keys use AES-256-GCM encryption.
 - Notification preferences now enforce configured severities, quiet hours and hourly limits, perform real channel tests, select the configured SMS provider, and retry failed deliveries; persisted SMTP passwords use AES-256-GCM encryption. Notification configuration is restricted to authenticated gateway access, protected by a separate internal service token, and Alert/Customer Management ports 8082/8084 are no longer published on the host.
 - ML training handles single-group datasets and reports real tier progress.
-- The release includes database migrations 46–49, generated encryption and TIRE service secrets, 18-service diagnostics, and the existing transactional installer/rollback checks.
+- The release includes database migrations 46–54, generated service secrets, 18-service diagnostics, and installer/rollback checks.
 """,
         encoding="utf-8",
         newline="\n",

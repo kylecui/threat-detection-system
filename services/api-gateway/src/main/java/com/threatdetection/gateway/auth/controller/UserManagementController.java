@@ -6,6 +6,7 @@ import com.threatdetection.gateway.auth.entity.AuthUser;
 import com.threatdetection.gateway.auth.repository.AuthRoleRepository;
 import com.threatdetection.gateway.auth.repository.AuthUserRepository;
 import com.threatdetection.gateway.auth.validation.PasswordPolicy;
+import com.threatdetection.gateway.auth.service.GatewayIdentityService;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,12 +15,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * User Management REST controller
@@ -45,6 +48,8 @@ public class UserManagementController {
     private final JwtTokenProvider jwtTokenProvider;
     private final PasswordEncoder passwordEncoder;
     private final DatabaseClient databaseClient;
+    private final GatewayIdentityService identities;
+    private final TransactionalOperator transaction;
 
     @GetMapping
     public Mono<ResponseEntity<List<Map<String, Object>>>> listUsers(
@@ -224,7 +229,7 @@ public class UserManagementController {
             @RequestBody UpdateUserRequest request,
             ServerWebExchange exchange) {
         return resolveCallerContext(exchange)
-                .flatMap(ctx -> userRepository.findById(id)
+                .flatMap(ctx -> mutateAuthorizedUser(ctx, id, () -> userRepository.lockById(id)
                         .flatMap(user -> canManageUser(ctx, user).flatMap(canManage -> {
                             if (!canManage) {
                                 return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
@@ -309,7 +314,7 @@ public class UserManagementController {
                                         });
                             });
                         }))
-                        .defaultIfEmpty(ResponseEntity.notFound().build()))
+                        .defaultIfEmpty(ResponseEntity.notFound().build())))
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
     }
@@ -319,7 +324,7 @@ public class UserManagementController {
             @PathVariable Long id,
             ServerWebExchange exchange) {
         return resolveCallerContext(exchange)
-                .flatMap(ctx -> userRepository.findById(id)
+                .flatMap(ctx -> mutateAuthorizedUser(ctx, id, () -> userRepository.lockById(id)
                         .flatMap(user -> canManageUser(ctx, user).flatMap(canManage -> {
                             if (!canManage) {
                                 return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
@@ -340,9 +345,21 @@ public class UserManagementController {
                                         return ResponseEntity.ok(result);
                                     }));
                         }))
-                        .defaultIfEmpty(ResponseEntity.notFound().build()))
+                        .defaultIfEmpty(ResponseEntity.notFound().build())))
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
+    }
+
+    private Mono<ResponseEntity<Map<String, Object>>> mutateAuthorizedUser(
+            CallerContext actor, Long userId, Supplier<Mono<ResponseEntity<Map<String, Object>>>> mutation) {
+        // Reject out-of-scope callers before they can evict another account. Each mutation
+        // also rechecks scope after taking the PostgreSQL row lock.
+        return userRepository.findById(userId)
+                .flatMap(target -> canManageUser(actor, target))
+                .flatMap(allowed -> allowed
+                        ? identities.withUserWrite(userId, () -> transaction.transactional(Mono.defer(mutation)))
+                        : Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).<Map<String, Object>>build()))
+                .defaultIfEmpty(ResponseEntity.notFound().build());
     }
 
     // ---- Internal helpers ----

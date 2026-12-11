@@ -171,7 +171,8 @@ if [[ -n "$topic_id" ]]; then
 fi
 [[ "$topic_state" == exited && "$topic_exit" == 0 ]] || critical=1
 
-ingestion_http="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 http://127.0.0.1:8080/actuator/health 2>/dev/null || true)"
+ingestion_http="$(compose exec -T data-ingestion curl -sS -o /dev/null -w '%{http_code}' \
+  --connect-timeout 3 --max-time 8 http://127.0.0.1:8080/actuator/health 2>/dev/null || true)"
 gateway_http="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 http://127.0.0.1:8888/actuator/health 2>/dev/null || true)"
 frontend_http="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 8 http://127.0.0.1:3000/ 2>/dev/null || true)"
 readiness_http="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 http://127.0.0.1:8888/api/v1/system/readiness 2>/dev/null || true)"

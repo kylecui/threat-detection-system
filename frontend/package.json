@@ -5,7 +5,7 @@
   "description": "Cloud-Native Threat Detection System - Frontend",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node precompress.mjs",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
     "test": "vitest run",
     "test:watch": "vitest",

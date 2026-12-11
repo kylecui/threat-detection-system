@@ -78,11 +78,9 @@ public class APTTemporalAccumulator {
                     Instant windowEnd = Instant.now();
                     Instant windowStart = windowEnd.minus(DEFAULT_WINDOW_DAYS, ChronoUnit.DAYS);
 
-                    // 推断攻击阶段 (简化实现 - 在实际使用中应该传递端口列表)
-                    AttackPhasePortConfigService configService = new AttackPhasePortConfigService();
-                    AttackPhaseClassifier classifier = new AttackPhaseClassifier(configService);
+                    // This aggregate has no port list. Count-based classification needs no JDBC lookup.
                     AttackPhaseClassifier.AttackPhaseClassification phaseInfo =
-                        classifier.classifyPhase(data.getCustomerId(), data.getAttackMac(), null, data.getAttackCount());
+                        AttackPhaseClassifier.classifyByAttackCount(data.getAttackCount());
 
                     // 设置UPSERT参数
                     statement.setString(1, data.getCustomerId());

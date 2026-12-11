@@ -1,4 +1,5 @@
 import apiClient from './api';
+import { readWithCache } from './readCache';
 import type {
   ThreatAssessment,
   GroupedThreatResponse,
@@ -18,22 +19,13 @@ import type {
  * 对接API Gateway: http://localhost:8888
  */
 class ThreatService {
-  private readonly overviewInFlight = new Map<string, Promise<OverviewSnapshot>>();
-  private readonly overviewCache = new Map<string, { expiresAt: number; value: OverviewSnapshot }>();
-
-  async getOverviewSnapshot(params: {
-    customerId?: string;
-    tenantId?: number;
-    hours?: number;
-  }): Promise<OverviewSnapshot> {
-    const key = `${params.customerId || ''}:${params.tenantId || ''}:${params.hours ?? 24}`;
-    const cached = this.overviewCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.value;
-
-    const pending = this.overviewInFlight.get(key);
-    if (pending) return pending;
-
-    const request = apiClient.get<OverviewSnapshot>(
+  getOverviewSnapshot(
+    params: { customerId?: string; tenantId?: number; hours?: number },
+    onCached?: (value: OverviewSnapshot) => void,
+    signal?: AbortSignal,
+  ): Promise<OverviewSnapshot> {
+    return readWithCache('overview', params, async requestSignal => {
+      const response = await apiClient.get<OverviewSnapshot>(
         '/api/v1/assessment/overview-snapshot',
         {
           params: {
@@ -41,29 +33,26 @@ class ThreatService {
             tenant_id: params.customerId ? undefined : params.tenantId,
             hours: params.hours ?? 24,
           },
-          maxRetries: 1,
+          signal: requestSignal,
+          timeout: 10_000,
+          maxRetries: 0,
           suppressGlobalError: true,
         },
-      )
-      .then((response) => {
-        this.overviewCache.set(key, { expiresAt: Date.now() + 10_000, value: response.data });
-        return response.data;
-      })
-      .finally(() => this.overviewInFlight.delete(key));
-
-    this.overviewInFlight.set(key, request);
-    return request;
+      );
+      return response.data;
+    }, { onCached, signal });
   }
 
   /**
    * 获取威胁列表 (分页)
    */
   async getThreatList(
-    filter: ThreatQueryFilter
+    filter: ThreatQueryFilter,
+    signal?: AbortSignal,
   ): Promise<PaginatedResponse<ThreatAssessment>> {
     const response = await apiClient.get<PaginatedResponse<ThreatAssessment>>(
       '/api/v1/assessment/assessments',
-      { params: filter }
+      { params: filter, signal, timeout: 10_000 }
     );
     return response.data;
   }
@@ -72,11 +61,12 @@ class ThreatService {
    * 获取分组威胁列表
    */
   async getGroupedThreats(
-    filter: ThreatQueryFilter
+    filter: ThreatQueryFilter,
+    signal?: AbortSignal,
   ): Promise<PaginatedResponse<GroupedThreatResponse>> {
     const response = await apiClient.get<PaginatedResponse<GroupedThreatResponse>>(
       '/api/v1/assessment/grouped',
-      { params: filter }
+      { params: filter, signal, timeout: 10_000 }
     );
     return response.data;
   }

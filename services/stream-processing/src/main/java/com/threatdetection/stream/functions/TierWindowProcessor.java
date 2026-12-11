@@ -1,7 +1,6 @@
 package com.threatdetection.stream.functions;
 
 import com.threatdetection.stream.model.AggregatedAttackData;
-import com.threatdetection.stream.model.AttackEvent;
 import com.threatdetection.stream.service.NetWeightServiceClient;
 import com.threatdetection.stream.service.PortWeightService;
 import com.threatdetection.stream.service.ThreatIntelServiceClient;
@@ -13,11 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.StreamSupport;
+import java.util.Map;
 
 /**
  * 时间窗口聚合处理器
@@ -28,7 +23,7 @@ import java.util.stream.StreamSupport;
  * - Tier 3: 15分钟窗口 - APT检测
  */
 public class TierWindowProcessor 
-        extends ProcessWindowFunction<AttackEvent, AggregatedAttackData, String, TimeWindow> {
+        extends ProcessWindowFunction<AttackWindowAggregate.Stats, AggregatedAttackData, String, TimeWindow> {
     
     private static final long serialVersionUID = 1L;
     private static final Logger log = LoggerFactory.getLogger(TierWindowProcessor.class);
@@ -58,17 +53,11 @@ public class TierWindowProcessor
     public void process(
             String key,
             Context context,
-            Iterable<AttackEvent> elements,
+            Iterable<AttackWindowAggregate.Stats> elements,
             Collector<AggregatedAttackData> out) throws Exception {
         
-        // V4.0 Phase 3: 将Iterable转换为List以便计算时间分布
-        List<AttackEvent> eventList = StreamSupport.stream(elements.spliterator(), false)
-                .collect(Collectors.toList());
-        
-        if (eventList.isEmpty()) {
-            return;
-        }
-        
+        AttackWindowAggregate.Stats stats = elements.iterator().next();
+
         // 提取 customerId 和 attackMac
         String[] parts = key.split(":", 2);
         if (parts.length != 2) {
@@ -79,62 +68,39 @@ public class TierWindowProcessor
         String customerId = parts[0];
         String attackMac = parts[1];
         
-        // 统计指标
-        int attackCount = 0;
-        Set<String> uniqueIps = new HashSet<>();
-        Set<Integer> uniquePorts = new HashSet<>();
-        Set<String> uniqueDevices = new HashSet<>();
-        
-        // V4.0 Phase 2: 收集攻击IP和蜜罐访问统计
-        String attackIp = null;
-        java.util.Map<String, Integer> honeypotAccessCount = new java.util.HashMap<>();
-        
-        for (AttackEvent event : eventList) {
-            attackCount++;
-            
-            // 收集攻击源IP (所有事件的attackIp应该相同，取第一个)
-            if (attackIp == null && event.getAttackIp() != null) {
-                attackIp = event.getAttackIp();
-            }
-            
-            // 统计每个蜜罐IP的访问次数
-            String honeypotIp = event.getResponseIp();
-            honeypotAccessCount.put(honeypotIp, honeypotAccessCount.getOrDefault(honeypotIp, 0) + 1);
-            
-            uniqueIps.add(event.getResponseIp());
-            uniquePorts.add(event.getResponsePort());
-            uniqueDevices.add(event.getDevSerial());
-        }
-        
-        // 找出访问最多的蜜罐IP
-        String mostAccessedHoneypotIp = honeypotAccessCount.entrySet().stream()
-            .max(java.util.Map.Entry.comparingByValue())
-            .map(java.util.Map.Entry::getKey)
+        int attackCount = stats.attackCount;
+        int uniqueIps = stats.honeypotAccessCount.size();
+        int uniquePorts = stats.ports.size();
+        int uniqueDevices = stats.devices.size();
+        String attackIp = stats.attackIp;
+        String mostAccessedHoneypotIp = stats.honeypotAccessCount.entrySet().stream()
+            .max(Map.Entry.comparingByValue())
+            .map(Map.Entry::getKey)
             .orElse(null);
 
         double netWeight = netWeightServiceClient.getNetWeight(customerId, mostAccessedHoneypotIp);
         double intelWeight = threatIntelServiceClient.getIntelWeight(attackIp);
         
         // 计算混合端口权重 (修正：只传入ports Set)
-        double mixedPortWeight = portWeightService.calculateMixedPortWeight(uniquePorts);
+        double mixedPortWeight = portWeightService.calculateMixedPortWeight(stats.ports);
         
         // V4.0 Phase 3: 计算时间分布权重
         long windowStart = context.window().getStart();
         long windowEnd = context.window().getEnd();
         long windowSize = windowEnd - windowStart;
-        long eventTimeSpan = calculateEventTimeSpan(eventList);
-        double burstIntensity = calculateBurstIntensity(eventList, windowSize);
+        long eventTimeSpan = stats.eventTimeSpan();
+        double burstIntensity = calculateBurstIntensity(attackCount, eventTimeSpan, windowSize);
         double timeDistWeight = calculateTimeDistributionWeight(burstIntensity);
         
         // 计算基于事件时间的权重（使用事件列表中的最新时间）
-        long latestEventTime = getLatestEventTime(eventList);
+        long latestEventTime = stats.latestTimestamp;
         
         // 计算威胁评分 (包含时间分布权重)
         double threatScore = calculateThreatScore(
             attackCount, 
-            uniqueIps.size(), 
-            uniquePorts.size(), 
-            uniqueDevices.size(),
+            uniqueIps,
+            uniquePorts,
+            uniqueDevices,
             mixedPortWeight,
             timeDistWeight,
             latestEventTime,
@@ -152,9 +118,9 @@ public class TierWindowProcessor
                 .attackIp(attackIp)  // V4.0 Phase 2
                 .mostAccessedHoneypotIp(mostAccessedHoneypotIp)  // V4.0 Phase 2
                 .attackCount(attackCount)
-                .uniqueIps(uniqueIps.size())
-                .uniquePorts(uniquePorts.size())
-                .uniqueDevices(uniqueDevices.size())
+                .uniqueIps(uniqueIps)
+                .uniquePorts(uniquePorts)
+                .uniqueDevices(uniqueDevices)
                 .mixedPortWeight(mixedPortWeight)
                 .netWeight(netWeight)
                 .intelScore(threatIntelServiceClient.getIntelScore(attackIp))
@@ -164,7 +130,7 @@ public class TierWindowProcessor
                 .eventTimeSpan(eventTimeSpan)              // V4.0 Phase 3
                 .burstIntensity(burstIntensity)            // V4.0 Phase 3
                 .timeDistributionWeight(timeDistWeight)    // V4.0 Phase 3
-                .portList(new ArrayList<>(uniquePorts))
+                .portList(new ArrayList<>(stats.ports))
                 .tier(tier)
                 .windowType(windowType)
                 .windowStart(Instant.ofEpochMilli(context.window().getStart()))
@@ -178,7 +144,7 @@ public class TierWindowProcessor
                 tier, customerId, attackMac, attackIp, mostAccessedHoneypotIp,
                 threatScore, threatLevel, String.format("%.2f", timeDistWeight), String.format("%.2f", netWeight),
                 String.format("%.2f", intelWeight), String.format("%.3f", burstIntensity),
-                attackCount, uniqueIps.size(), uniquePorts.size(), uniqueDevices.size(),
+                attackCount, uniqueIps, uniquePorts, uniqueDevices,
                 eventTimeSpan, windowSize);
         
         out.collect(aggregated);
@@ -257,90 +223,14 @@ public class TierWindowProcessor
         return "INFO";
     }
     
-    /**
-     * V4.0 Phase 3: 计算事件时间跨度
-     * 
-     * <p>过滤异常时间戳（如1970年纪元时间），只计算有效事件的时间跨度
-     * 
-     * @param events 事件列表
-     * @return 时间跨度（毫秒）
-     */
-    private long calculateEventTimeSpan(List<AttackEvent> events) {
-        if (events.size() < 2) {
-            return 0;
-        }
-        
-        // 过滤异常时间戳：排除1970年之前或2000年之前的数据（明显错误）
-        // 正常的威胁事件应该是近期的，至少应该在2020年之后
-        final long MIN_VALID_TIMESTAMP = Instant.parse("2020-01-01T00:00:00Z").toEpochMilli();
-        
-        java.util.List<Long> validTimestamps = events.stream()
-                .map(AttackEvent::getTimestamp)
-                .map(Instant::toEpochMilli)
-                .filter(t -> t >= MIN_VALID_TIMESTAMP)  // 过滤异常时间戳
-                .collect(java.util.stream.Collectors.toList());
-        
-        // 如果过滤后少于2个有效事件，返回0
-        if (validTimestamps.size() < 2) {
-            log.warn("Insufficient valid timestamps for timespan calculation: total={}, valid={}",
-                    events.size(), validTimestamps.size());
-            return 0;
-        }
-        
-        long minTime = validTimestamps.stream()
-                .min(Long::compare)
-                .get();
-        
-        long maxTime = validTimestamps.stream()
-                .max(Long::compare)
-                .get();
-        
-        long timeSpan = maxTime - minTime;
-        
-        log.debug("Calculated event timespan: {}ms from {} valid events (total: {})",
-                timeSpan, validTimestamps.size(), events.size());
-        
-        return timeSpan;
-    }
-    
-    /**
-     * V4.0 Phase 3: 计算爆发强度系数 (Burst Intensity Coefficient)
-     * 
-     * <p>公式: BIC = 1 - (eventTimeSpan / windowSize)
-     * <p>取值范围: [0, 1]
-     * - BIC = 1: 所有事件集中在一个时间点（最高爆发）
-     * - BIC = 0: 事件均匀分布在整个窗口（无爆发）
-     * 
-     * @param events 事件列表
-     * @param windowSize 窗口大小（毫秒）
-     * @return 爆发强度系数
-     */
-    private double calculateBurstIntensity(List<AttackEvent> events, long windowSize) {
-        if (events.size() < 2 || windowSize == 0) {
+    private double calculateBurstIntensity(int attackCount, long eventTimeSpan, long windowSize) {
+        if (attackCount < 2 || windowSize == 0) {
             return 0.0;
         }
-        
-        long timeSpan = calculateEventTimeSpan(events);
-        double intensity = 1.0 - (double) timeSpan / windowSize;
-        
-        // 确保结果在 [0, 1] 范围内
+        double intensity = 1.0 - (double) eventTimeSpan / windowSize;
         return Math.max(0.0, Math.min(1.0, intensity));
     }
-    
-    /**
-     * 获取事件列表中最晚的时间戳
-     */
-    private long getLatestEventTime(List<AttackEvent> events) {
-        if (events.isEmpty()) {
-            return System.currentTimeMillis();
-        }
-        
-        return events.stream()
-                .mapToLong(event -> event.getTimestamp().toEpochMilli())
-                .max()
-                .orElse(System.currentTimeMillis());
-    }
-    
+
     /**
      * V4.0 Phase 3: 计算时间分布权重
      * 

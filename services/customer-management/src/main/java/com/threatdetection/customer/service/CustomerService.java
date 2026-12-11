@@ -35,6 +35,7 @@ public class CustomerService {
     private final CustomerRepository customerRepository;
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
+    private final CustomerAuthorizationInvalidator authorization;
 
     private static final List<String> CUSTOMER_DEPENDENCY_TABLES = List.of(
             "auth_users", "device_customer_mapping", "attack_events", "alerts",
@@ -44,13 +45,15 @@ public class CustomerService {
             "attack_phase_port_configs", "attack_source_weights", "whitelist_config",
             "honeypot_sensitivity_weights", "config_assignments", "device_inventory",
             "device_status_history", "discovered_hosts", "topology_snapshots",
-            "ml_customer_stats", "ml_predictions");
+            "ml_customer_stats", "ml_predictions", "sentinel_v2_events",
+            "host_apt_transitions", "sentinel_bg_daily_stats");
 
     public CustomerService(CustomerRepository customerRepository, JdbcTemplate jdbcTemplate,
-            PasswordEncoder passwordEncoder) {
+            PasswordEncoder passwordEncoder, CustomerAuthorizationInvalidator authorization) {
         this.customerRepository = customerRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
+        this.authorization = authorization;
     }
 
     /**
@@ -59,6 +62,7 @@ public class CustomerService {
     @Transactional
     public CustomerResponse createCustomer(CreateCustomerRequest request) {
         log.info("Creating customer: {}", request.getCustomerId());
+        authorization.begin(request.getCustomerId());
 
         validateTenantCapacity(request.getTenantId());
 
@@ -274,6 +278,9 @@ public class CustomerService {
     @Transactional
     public CustomerResponse updateCustomer(String customerId, UpdateCustomerRequest request) {
         log.info("Updating customer: {}", customerId);
+        if (request.getStatus() != null) {
+            authorization.begin(customerId);
+        }
 
         Customer customer = customerRepository.findByCustomerId(customerId)
                 .orElseThrow(() -> new CustomerNotFoundException(
@@ -330,6 +337,7 @@ public class CustomerService {
     @Transactional
     public void deleteCustomer(String customerId) {
         log.info("Deleting (deactivating) customer: {}", customerId);
+        authorization.begin(customerId);
 
         Customer customer = customerRepository.findByCustomerId(customerId)
                 .orElseThrow(() -> new CustomerNotFoundException(
@@ -349,6 +357,7 @@ public class CustomerService {
     @Transactional
     public void hardDeleteCustomer(String customerId) {
         log.warn("Hard deleting customer: {}", customerId);
+        authorization.begin(customerId);
 
         Customer customer = customerRepository.findByCustomerId(customerId)
                 .orElseThrow(() -> new CustomerNotFoundException(
@@ -423,7 +432,9 @@ public class CustomerService {
                 continue;
             }
             Long count = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM " + table + " WHERE customer_id = ?",
+                    "alerts".equals(table)
+                            ? "SELECT COUNT(*) FROM alerts WHERE CAST(metadata AS jsonb)->>'customerId' = ?"
+                            : "SELECT COUNT(*) FROM " + table + " WHERE customer_id = ?",
                     Long.class, customerId);
             if (count != null && count > 0) {
                 dependencies.put(table, count);

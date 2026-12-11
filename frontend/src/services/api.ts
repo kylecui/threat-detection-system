@@ -1,7 +1,12 @@
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { message } from 'antd';
 import i18n from '@/i18n';
+import { clearReadCache } from './readCache';
 import { isAuthenticationFailure, terminateSession } from '@/services/session';
+
+const REQUEST_TIMEOUT_MS = 12_000;
+const RETRY_DELAY_MS = 350;
+const EARLY_FAILURE_MS = 1_000;
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
@@ -10,6 +15,11 @@ declare module 'axios' {
     skipScope?: boolean;
   }
 }
+
+type RetryConfig = InternalAxiosRequestConfig & {
+  _readStartedAt?: number;
+  _retried?: boolean;
+};
 
 function snakeToCamel(str: string): string {
   return str.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
@@ -33,7 +43,7 @@ function convertKeys(obj: unknown): unknown {
 
 const apiClient: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? '/api',
-  timeout: 12000,
+  timeout: REQUEST_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -81,7 +91,10 @@ export function getCustomerId(): string | undefined {
  * 请求拦截器
  */
 apiClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
+  (config: RetryConfig) => {
+    if (config.method?.toUpperCase() === 'GET') {
+      config._readStartedAt ??= Date.now();
+    }
     const token = localStorage.getItem('token');
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
@@ -136,31 +149,35 @@ apiClient.interceptors.request.use(
  */
 apiClient.interceptors.response.use(
   (response) => {
-    if (response.data && typeof response.data === 'object') {
+    if (/^(post|put|patch|delete)$/i.test(response.config?.method ?? '')) {
+      clearReadCache();
+    }
+    if (response.data && typeof response.data === 'object' && response.config.responseType !== 'blob'
+        && response.config.responseType !== 'arraybuffer') {
       response.data = convertKeys(response.data);
     }
     return response;
   },
   (error: AxiosError) => {
-    const retryConfig = error.config as (InternalAxiosRequestConfig & {
-      _retryCount?: number;
-      suppressGlobalError?: boolean;
-      maxRetries?: number;
-    }) | undefined;
+    const retryConfig = error.config as RetryConfig | undefined;
+    if (axios.isCancel(error) || retryConfig?.signal?.aborted) return Promise.reject(error);
+
     const status = error.response?.status;
-    const safeToRetry = retryConfig?.method?.toUpperCase() === 'GET';
-    const transient = !error.response || status === 502 || status === 503 || status === 504;
-    const retryCount = retryConfig?._retryCount ?? 0;
-
-    // A single bounded retry masks a brief cold-start race without multiplying
-    // every page request into three backend calls on an overloaded node.
-    const maxRetries = retryConfig?.maxRetries ?? 1;
-
-    if (retryConfig && safeToRetry && transient && retryCount < maxRetries) {
-      retryConfig._retryCount = retryCount + 1;
-      const delayMs = retryCount === 0 ? 350 : 900;
-      return new Promise((resolve) => window.setTimeout(resolve, delayMs))
-        .then(() => apiClient.request(retryConfig));
+    if (retryConfig?._readStartedAt !== undefined && !retryConfig._retried && (retryConfig.maxRetries ?? 1) > 0) {
+      const startedAt = retryConfig._readStartedAt;
+      const elapsed = Date.now() - startedAt;
+      const deadline = startedAt + (retryConfig.timeout || REQUEST_TIMEOUT_MS);
+      const transient = error.code === AxiosError.ERR_NETWORK || status === 502
+        || (status === 503 && !error.response?.headers?.['retry-after']);
+      if (transient && elapsed < EARLY_FAILURE_MS && deadline - Date.now() > RETRY_DELAY_MS) {
+        retryConfig._retried = true;
+        return new Promise<void>(resolve => window.setTimeout(resolve, RETRY_DELAY_MS)).then(() => {
+          if (retryConfig.signal?.aborted) throw new axios.CanceledError();
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw error;
+          return apiClient.request({ ...retryConfig, timeout: remaining });
+        });
+      }
     }
 
     const responseData = error.response?.data;

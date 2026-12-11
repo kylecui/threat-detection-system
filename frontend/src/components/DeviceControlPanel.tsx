@@ -15,6 +15,7 @@ import {
 } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import {
+  controlWriters,
   createUuidV4,
   deviceControl,
   type ControlEvent,
@@ -26,9 +27,7 @@ import {
   controlResult,
   isConfigStateAction,
 } from "@/services/controlResults";
-import DeviceControlOperations, {
-  controlWriters,
-} from "./DeviceControlOperations";
+import DeviceControlOperations from "./DeviceControlOperations";
 
 type ConfigDocument = {
   id: number;
@@ -86,9 +85,11 @@ const reviewTaskPhases = new Set([
 export default function DeviceControlPanel({
   customerId,
   devSerial,
+  hostMac,
 }: {
   customerId: string;
   devSerial: string;
+  hostMac?: string;
 }) {
   const [modal, modalHolder] = Modal.useModal();
   const [records, setRecords] = useState<ControlRecord[]>([]);
@@ -455,8 +456,14 @@ export default function DeviceControlPanel({
       !!controlResult(row),
   );
   const selectedBatch = batches.find((row) => row.result?.taskId === batch);
-  const candidates: Array<Record<string, any>> =
+  const allCandidates: Array<Record<string, any>> =
     selectedBatch?.result?.result?.result?.candidates || [];
+  const canonicalMac = (value: unknown) => typeof value === "string"
+    ? value.replace(/-/g, ":").toUpperCase()
+    : "";
+  const candidates = hostMac ? allCandidates.filter(item =>
+    canonicalMac(item.mac ?? item.attackMac ?? item.targetMac ?? item.srcMac) === canonicalMac(hostMac))
+    : allCandidates;
   const selectedCandidate = candidates.find(
     (item) => (item.id ?? item.candidateId) === candidate,
   );
@@ -570,7 +577,7 @@ export default function DeviceControlPanel({
         />
       )}
       <Typography.Text type="secondary">
-        编辑基线：{editBase.etag}　草稿版本：{revision ?? "未保存"}
+        编辑基线：{editBase.etag}{" "}草稿版本：{revision ?? "未保存"}
       </Typography.Text>
       <Space wrap>
         {(["observed", "desired", "applied", "draft"] as const).map((key) => (

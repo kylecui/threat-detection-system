@@ -41,6 +41,9 @@ public class TireClient {
      * @return TireLookupResult with score/level/verdict, or {@code null} on failure
      */
     public TireLookupResult lookupIp(String ip) {
+        if (isNonPublicIpv4(ip)) {
+            return null;
+        }
         String url = tireBaseUrl + "/api/v1/ip/" + ip;
         try {
             ResponseEntity<TireLookupResult> response = restTemplate.getForEntity(url, TireLookupResult.class);
@@ -58,6 +61,26 @@ public class TireClient {
             log.error("Unexpected error during TIRE lookup for ip={}", ip, e);
             return null;
         }
+    }
+
+    // RFC 1918 private-use and RFC 5737 documentation addresses have no public
+    // reputation to enrich. The caller still evaluates local indicators.
+    static boolean isNonPublicIpv4(String ip) {
+        if (ip == null || !ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) {
+            return false;
+        }
+        String[] octets = ip.split("\\.");
+        int first = Integer.parseInt(octets[0]);
+        int second = Integer.parseInt(octets[1]);
+        int third = Integer.parseInt(octets[2]);
+        if (first > 255 || second > 255 || third > 255 || Integer.parseInt(octets[3]) > 255) {
+            return false;
+        }
+        return first == 10 || first == 127 || (first == 172 && second >= 16 && second <= 31)
+                || (first == 169 && second == 254) || (first == 192 && second == 168)
+                || (first == 192 && second == 0 && third == 2)
+                || (first == 198 && second == 51 && third == 100)
+                || (first == 203 && second == 0 && third == 113);
     }
 
     /**

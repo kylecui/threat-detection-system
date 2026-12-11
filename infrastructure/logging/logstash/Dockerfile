@@ -9,7 +9,7 @@ FROM docker.elastic.co/logstash/logstash:8.11.0
 RUN mkdir -p /usr/share/logstash/config /usr/share/logstash/pipeline /usr/share/logstash/certs
 
 # 复制配置文件
-COPY logstash.yml /usr/share/logstash/config/
+COPY --chown=logstash:logstash logstash.yml /usr/share/logstash/config/
 COPY pipeline/ /usr/share/logstash/pipeline/
 
 # 创建TLS证书目录和测试日志目录

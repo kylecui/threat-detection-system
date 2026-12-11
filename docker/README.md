@@ -61,6 +61,24 @@ open http://localhost:8081
                     └─────────────────┘
 ```
 
+## 3.1.43 数据面入口和可选 TLS
+
+默认 `INGRESS_TLS_ENABLED=false`。原有 MQTT `1883` 和 Syslog `9080` 继续服务现场测试设备，无需入站证书。数据库、缓存、Kafka、仪表盘和微服务端口只在 Compose 网络内可达。兼容模式的采集入口应位于受信网络。
+
+公网切换在宿主机主 `.env` 中设置 `INGRESS_TLS_ENABLED=true`。安装前准备 `EMQX_TLS_DIR`（默认 `/etc/tds-emqx/tls`）和 `SYSLOG_TLS_DIR`（默认 `/etc/tds-syslog/tls`）。各目录包含 `server.crt` 和 `server.key`。Logstash 使用无口令的 PEM PKCS#8 私钥。证书 SAN 必须匹配设备配置连接的地址，TLS 文件仅从宿主机目录只读挂载，运行 UID 1000 可读取私钥。使用标准发布包的 `sudo ./install.sh`。自动启动和自愈均从主 `.env` 选择同一覆盖层。覆盖层使用 Compose 的 `!override`，需要 Docker Compose 2.24.4 或更高版本。
+
+开启后，Broker 对外提供 `8883`，Syslog 对外提供 `9081`。明文数据入口收敛到回环接口，MQTT TLS 由客户端校验服务器证书。认证使用 PostgreSQL bcrypt 与设备和客户绑定。设备用户名和 Client ID 均为安装序列码，只能发布精确区分大小写的 `jz/<序列码>/logs/#`。数据库管理员以 bcrypt 摘要写入 `mqtt_ingestion_credentials`。实时 ACL 与连接凭据应独立发放，设备解绑或禁用后的既有 MQTT 会话须关闭后重新校验。现有 `jz_sniff_rn` 日志客户端如未提供用户名和密码配置，继续使用测试兼容模式，待采集客户端支持密码认证后切换。远控 Mosquitto、`/etc/jz-control/control.env` 和其客户端证书保持独立。
+
+内部采集身份 `tds-ingestion` 仅能订阅 `jz/+/logs/#` 或等价共享订阅。其凭据及 Broker 专用数据库登录口令由安装器生成并写入现有主 `.env`，升级保留。初始化和存量升级均幂等记录 `50-emqx-device-authentication.sql`。
+
+公网切换验收覆盖 TLS 证书校验、匿名拒绝、同设备发布成功、跨设备发布及越权订阅拒绝、共享订阅接收和 Syslog TLS 握手。对独立测试设备运行 `python -m pytest tests/test_emqx_ingestion_security.py`，使用本地环境提供 `TDS_RUN_EMQX_SECURITY_TEST=1`、`TDS_MQTT_TEST_TLS_HOST`、`TDS_MQTT_TEST_SERVER_CA`、`TDS_MQTT_TEST_SERIAL`、`TDS_MQTT_TEST_PASSWORD` 与 `MQTT_INGESTION_PASSWORD`。采集监听器测试从 Docker 网络内执行，默认连接 `emqx:1884`，地址和端口由 `TDS_MQTT_TEST_PRIVATE_HOST` 和 `TDS_MQTT_TEST_PRIVATE_PORT` 覆盖。
+
+### MQTT 入口削峰
+
+外部 TCP、TLS、WS 和 WSS 监听器按 MQTT 连接限速。`EMQX_PUBLISH_MESSAGES_RATE` 默认 `250/s`，`EMQX_PUBLISH_BURST_TOKENS` 默认 `650`，对应约 900 个令牌的桶容量。EMQX 5.5.1 在 MQTT 路由前通过暂停超额连接的读取施加背压，QoS 1 发送的确认会随之延后。加固模式下，设备凭据和客户端 ID 绑定到同一个安装序列码。
+
+`data-ingestion` 通过 Docker 网络内的 `tcp:collector` 监听器订阅。`EMQX_COLLECTOR_PORT` 默认 `1884`，该端口不映射到宿主机。监听器通过现有 PostgreSQL 认证查询只接受 `tds-ingestion` 服务账户。`EMQX_COLLECTOR_MAX_HEAP`、`EMQX_COLLECTOR_MAX_MAILBOX`、`EMQX_COLLECTOR_MAX_QUEUE` 和 `EMQX_COLLECTOR_MAX_INFLIGHT` 分别默认 `128MB`、`8192`、`4096` 和 `256`，仅应用于采集 Zone。采集侧按序列码限速继续生效。
+
 ## 服务详情
 
 ### Data Ingestion Service
@@ -311,3 +329,16 @@ jobs:
 - ✅ **Volume Management**: Persistent volumes for data retention
 - ✅ **Resource Management**: Configured memory and CPU limits
 - ✅ **Development Workflow**: Hot reload and debugging support
+
+## 3.1.44 查询优化与 Web 传输
+
+安装器在启动业务服务前执行 `51-monthly-event-partitions.sql` 与 `52-overview-rollups.sql`。迁移期间暂停写入，请为新旧数据、索引和 WAL 预留磁盘空间。51 号迁移在事务内复制并核对行数及 ID 总和，保留普通视图、序列和非唯一索引。52 号迁移回填每小时、每日和端口/协议汇总，并通过脏日期队列刷新。每个脚本各自提交并记录到迁移账本，重跑时已提交的迁移跳过。
+
+- `OVERVIEW_CACHE_TTL_SECONDS` 默认 20，范围 15–30 秒。总览 Redis 缓存按客户或租户隔离。删除后的失效在事务提交后生效。
+- `OVERVIEW_QUERY_WORKERS` 默认 4，`OVERVIEW_QUERY_QUEUE_CAPACITY` 默认 96。提高并发前须核对评估服务的数据库连接池和其他查询的连接需求。
+- `OVERVIEW_ROLLUP_DELAY_MS` 默认 5000，`OVERVIEW_ROLLUP_BATCH_SIZE` 默认 16。端口与协议汇总可滞后至脏日期处理完成。
+- `DATA_RETENTION_ENABLED` 默认开启，`DATA_RETENTION_DAYS` 默认 90。迁移提交后的前 24 小时仅准备分区。之后按 UTC 月份清理整月均越过界限的分区，溢出分区由管理员核查。需保留更长历史时，在升级前设置保留期限。
+- `EVENT_PAGE_COUNT_LIMIT` 默认 10000。超过上限时，设备日志与过滤后的评估列表返回可继续翻页的计数下界。分组列表从同一次分组查询得出准确组数。
+- `RATE_LIMIT_USER_BURST_BONUS` 默认 100，叠加在既有登录桶容量上。补充速率与匿名桶继续使用原值。
+- `VITE_ASSET_BASE_URL` 默认 `/`，可在镜像构建时指定带结尾斜杠的 CDN 地址。CDN 需发布同版带哈希资源，并允许 Web 来源加载跨域模块。API 继续通过 Web 同源反代。
+- `FRONTEND_HTTPS_ENABLED=true` 加载独立 Web TLS 覆盖层。配置 `FRONTEND_HTTPS_PORT` 和 `FRONTEND_HTTPS_CERT_DIR`，后者默认 `/etc/tds-web/tls`，存放 `server.crt` 和 `server.key`。证书目录以只读方式挂载，私钥由宿主机维护。

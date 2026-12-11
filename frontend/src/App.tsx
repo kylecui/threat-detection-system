@@ -70,6 +70,10 @@ import ScopeSelector from "./components/ScopeSelector";
 
 const Overview = lazy(() => import("./pages/Overview"));
 const ThreatList = lazy(() => import("./pages/ThreatList"));
+const HostInvestigation = lazy(() => import("./pages/HostInvestigation"));
+const HostInventory = lazy(() => import("./pages/HostInvestigation/Inventory"));
+const ReportCenter = lazy(() => import("./pages/Reports"));
+const TriageBoard = lazy(() => import("./pages/Reports/Triage"));
 const AlertCenter = lazy(() => import("./pages/AlertCenter"));
 const CustomersAndDevices = lazy(() => import("./pages/CustomersAndDevices"));
 const DeviceControlDevices = lazy(() => import("./pages/CustomersAndDevices").then(module => ({ default: module.DevicesTab })));
@@ -131,6 +135,22 @@ const getAllMenuRoutes = (t: TFunction): MenuRoute[] => [
         path: "/investigate/threats",
         name: t("nav.threats"),
         icon: <WarningOutlined />,
+      },
+      {
+        path: "/investigate/assets",
+        name: t("nav.hostInventory"),
+        icon: <CloudServerOutlined />,
+      },
+      {
+        path: "/investigate/triage",
+        name: t("nav.triage"),
+        icon: <ApartmentOutlined />,
+        requiredRoles: ["SUPER_ADMIN", "TENANT_ADMIN"],
+      },
+      {
+        path: "/investigate/reports",
+        name: t("nav.reports"),
+        icon: <DashboardOutlined />,
       },
       {
         path: "/investigate/intel",
@@ -1065,6 +1085,12 @@ function AppLayout() {
                       path="/investigate/threats"
                       element={<ThreatList />}
                     />
+                    <Route path="/investigate/assets" element={<HostInventory />} />
+                    <Route path="/investigate/hosts/:mac" element={<HostInvestigation />} />
+                    <Route path="/investigate/reports" element={<ReportCenter />} />
+                    <Route path="/investigate/triage" element={
+                      <RouteGuard requiredRoles={["SUPER_ADMIN", "TENANT_ADMIN"]}><TriageBoard /></RouteGuard>
+                    } />
                     <Route
                       path="/investigate/intel"
                       element={<ThreatIntel />}

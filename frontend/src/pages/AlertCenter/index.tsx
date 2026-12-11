@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hosts, type NoteDisplay } from '@/services/hosts';
+import HostMacLink from '@/components/HostMacLink';
+import { readWithCache } from '@/services/readCache';
+import { useLatestRead } from '@/hooks/useLatestRead';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Table,
   Segmented,
@@ -42,7 +46,6 @@ import { formatDateTime } from "@/utils/formatDateTime";
 import { formatAlertOwner } from "@/utils/alertDisplay";
 import type { TableColumnsType } from "antd";
 import useSubmitGuard from "@/hooks/useSubmitGuard";
-import NetworkIdentifier from "@/components/NetworkIdentifier";
 import SemanticStatusTag, {
   type SemanticStatusTone,
 } from "@/components/SemanticStatusTag";
@@ -79,12 +82,36 @@ const statusToneMap: Record<string, SemanticStatusTone> = {
 /**
  * 告警中心页面
  */
+function alertMetadata(metadata?: string) {
+  if (!metadata) return {};
+  try {
+    const value: unknown = JSON.parse(metadata);
+    return value && typeof value === 'object'
+      ? value as { customerId?: string; customer_id?: string; attackIp?: string; attack_ip?: string }
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function alertCustomer(metadata?: string) {
+  const data = alertMetadata(metadata);
+  return data.customerId ?? data.customer_id;
+}
+
+const HostInvestigation = lazy(() => import("../HostInvestigation"));
+
 const AlertCenter = () => {
   const { t } = useTranslation();
   const alertTableToolbar = useProTableToolbar();
   const { user: currentUser } = useAuth();
+  const [investigatingAlert, setInvestigatingAlert] = useState(false);
   const actionRef = useRef<ActionType>();
-  const { effectiveCustomerId, initialized } = useScope();
+  const { start: startGrouped, cancel: cancelGrouped } = useLatestRead();
+  const { start: startDetail, cancel: cancelDetail } = useLatestRead();
+  const { start: startAnalytics, cancel: cancelAnalytics } = useLatestRead();
+  const [detailRows, setDetailRows] = useState<Alert[]>();
+  const { effectiveCustomerId, initialized, tenantId } = useScope();
   const [analytics, setAnalytics] = useState<AlertAnalytics | null>(null);
   const [resolveModalOpen, setResolveModalOpen] = useState(false);
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -97,6 +124,21 @@ const AlertCenter = () => {
   const [escalateReason, setEscalateReason] = useState("");
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailAlert, setDetailAlert] = useState<Alert | null>(null);
+  const [detailAssetNote, setDetailAssetNote] = useState<NoteDisplay>();
+  useEffect(() => {
+    const controller = new AbortController();
+    setDetailAssetNote(undefined);
+    if (detailOpen && !investigatingAlert && detailAlert?.attackMac) {
+      const metadata = alertMetadata(detailAlert.metadata);
+      const scope = metadata.customerId ?? metadata.customer_id ?? effectiveCustomerId;
+      if (scope) {
+        void hosts.note(scope, detailAlert.attackMac, metadata.attackIp ?? metadata.attack_ip, controller.signal)
+          .then(note => { if (!controller.signal.aborted) setDetailAssetNote(note); })
+          .catch(() => {});
+      }
+    }
+    return () => controller.abort();
+  }, [detailOpen, detailAlert, effectiveCustomerId, investigatingAlert]);
   const [detailLoading, setDetailLoading] = useState(false);
   const alertMutation = useSubmitGuard();
   const [cancellingEscalationId, setCancellingEscalationId] = useState<
@@ -218,18 +260,38 @@ const AlertCenter = () => {
     [t],
   );
 
-  /** 加载分析数据 */
+  const loadAnalytics = useCallback(async () => {
+    if (!initialized) return;
+    const signal = startAnalytics();
+    try {
+      const result = await alertService.getAnalytics(signal);
+      if (!signal.aborted) setAnalytics(result);
+    } catch {
+      // Keep the last successful statistics during an optional refresh.
+    }
+  }, [initialized, startAnalytics]);
+
   useEffect(() => {
-    alertService
-      .getAnalytics()
-      .then(setAnalytics)
-      .catch(() => {});
-  }, []);
+    setAnalytics(null);
+    void loadAnalytics();
+    return cancelAnalytics;
+  }, [effectiveCustomerId, tenantId, loadAnalytics, cancelAnalytics]);
 
   const fetchGroupedAlerts = useCallback(
     async (p = 1, ps = 20) => {
       if (!initialized) return;
+      const signal = startGrouped();
       setGroupedLoading(true);
+      setGroupedData([]);
+      setGroupedTotal(0);
+      let displayed = false;
+      const apply = (result: Awaited<ReturnType<typeof alertService.getGroupedAlerts>>) => {
+        if (signal.aborted) return;
+        displayed = true;
+        setGroupedData(result.content);
+        setGroupedTotal(result.totalElements);
+        setGroupedLoading(false);
+      };
       try {
         const filter: AlertQueryFilter = {
           page: p - 1,
@@ -240,23 +302,23 @@ const AlertCenter = () => {
         if (effectiveCustomerId) {
           filter.customerId = effectiveCustomerId;
         }
-        const result = await alertService.getGroupedAlerts(filter);
-        setGroupedData(result.content);
-        setGroupedTotal(result.totalElements);
+        apply(await readWithCache('alert-grouped', filter,
+          requestSignal => alertService.getGroupedAlerts(filter, requestSignal), { signal, onCached: apply }));
       } catch {
-        message.error(t("common.operationFailed"));
+        if (!displayed && !signal.aborted) message.error(t("common.operationFailed"));
       } finally {
-        setGroupedLoading(false);
+        if (!signal.aborted) setGroupedLoading(false);
       }
     },
-    [effectiveCustomerId, initialized, t],
+    [effectiveCustomerId, initialized, startGrouped, t, tenantId],
   );
 
   useEffect(() => {
     if (viewMode === "grouped") {
       void fetchGroupedAlerts();
     }
-  }, [viewMode, fetchGroupedAlerts]);
+    return cancelGrouped;
+  }, [viewMode, fetchGroupedAlerts, cancelGrouped]);
 
   const handleAlertExpand = useCallback(
     async (expanded: boolean, record: GroupedAlertResponse) => {
@@ -302,10 +364,7 @@ const AlertCenter = () => {
       setResolution("");
       actionRef.current?.reload();
       void fetchGroupedAlerts();
-      void alertService
-        .getAnalytics()
-        .then(setAnalytics)
-        .catch(() => {});
+      void loadAnalytics();
     } catch {
       message.error(t("common.operationFailed"));
     } finally {
@@ -428,7 +487,7 @@ const AlertCenter = () => {
       responsive: ["md"],
       search: false,
       render: (_, record) => (
-        <NetworkIdentifier value={record.attackMac} kind="mac" />
+        <HostMacLink mac={record.attackMac} customer={effectiveCustomerId} />
       ),
     },
     {
@@ -551,7 +610,7 @@ const AlertCenter = () => {
         title: t("alertCenter.attackMac"),
         dataIndex: "attackMac",
         width: 192,
-        render: (mac: string) => <NetworkIdentifier value={mac} kind="mac" />,
+        render: (mac: string) => <HostMacLink mac={mac} />,
       },
       {
         title: t("common.severity"),
@@ -673,21 +732,21 @@ const AlertCenter = () => {
             <ExclamationCircleOutlined />
             {t("alertCenter.totalAlerts")}
           </span>
-          <strong>{analytics?.totalAlerts || 0}</strong>
+          <strong>{analytics?.totalAlerts ?? '—'}</strong>
         </div>
         <div className="tds-investigate-metric tds-investigate-metric--positive">
           <span className="tds-investigate-metric__label">
             <CheckCircleOutlined />
             {t("alertCenter.resolved")}
           </span>
-          <strong>{analytics?.resolvedAlerts || 0}</strong>
+          <strong>{analytics?.resolvedAlerts ?? '—'}</strong>
         </div>
         <div className="tds-investigate-metric tds-investigate-metric--danger">
           <span className="tds-investigate-metric__label">
             <ArrowUpOutlined />
             {t("alertCenter.escalated")}
           </span>
-          <strong>{analytics?.escalatedAlerts || 0}</strong>
+          <strong>{analytics?.escalatedAlerts ?? '—'}</strong>
         </div>
         <div className="tds-investigate-metric">
           <span className="tds-investigate-metric__label">
@@ -705,7 +764,11 @@ const AlertCenter = () => {
         <div className="tds-investigate-view-switch">
           <Segmented
             value={viewMode}
-            onChange={(val) => setViewMode(val as "detail" | "grouped")}
+            onChange={(val) => {
+              cancelDetail();
+              cancelGrouped();
+              setViewMode(val as "detail" | "grouped");
+            }}
             options={[
               {
                 label: t("alertCenter.detailView"),
@@ -730,9 +793,15 @@ const AlertCenter = () => {
               rowKey="id"
               columns={columns}
               tableLayout="fixed"
+              dataSource={detailRows}
+              params={{ customerScope: effectiveCustomerId, tenantScope: tenantId, scopeReady: initialized }}
               request={async (params) => {
+                if (!initialized) return { data: [], total: 0, success: true };
+                const signal = startDetail();
+                let cached: Awaited<ReturnType<typeof alertService.getAlerts>> | undefined;
+                setDetailRows([]);
                 try {
-                  const result = await alertService.getAlerts({
+                  const filter: AlertQueryFilter = {
                     customerId: effectiveCustomerId,
                     page: (params.current || 1) - 1,
                     size: params.pageSize || 20,
@@ -740,14 +809,22 @@ const AlertCenter = () => {
                     severity: params.severity,
                     sortBy: "created_at",
                     sortDir: "DESC",
-                  });
-                  return {
-                    data: result.content,
-                    total: result.totalElements,
-                    success: true,
                   };
+                  const result = await readWithCache('alerts', filter,
+                    requestSignal => alertService.getAlerts(filter, requestSignal), {
+                      signal, revalidateFresh: true,
+                      onCached: value => {
+                        cached = value;
+                        if (!signal.aborted) setDetailRows(value.content);
+                      },
+                    });
+                  if (signal.aborted) return { data: [], total: 0, success: false };
+                  setDetailRows(result.content);
+                  return { data: result.content, total: result.totalElements, success: true };
                 } catch {
-                  return { data: [], total: 0, success: false };
+                  return cached && !signal.aborted
+                    ? { data: cached.content, total: cached.totalElements, success: true }
+                    : { data: [], total: 0, success: false };
                 }
               }}
               pagination={{ defaultPageSize: 20, showSizeChanger: true }}
@@ -759,10 +836,7 @@ const AlertCenter = () => {
                   icon={<ReloadOutlined />}
                   onClick={() => {
                     actionRef.current?.reload();
-                    alertService
-                      .getAnalytics()
-                      .then(setAnalytics)
-                      .catch(() => {});
+                    void loadAnalytics();
                   }}
                 >
                   {t("common.refresh")}
@@ -916,7 +990,7 @@ const AlertCenter = () => {
         title={t("alertCenter.detailTitle")}
         open={detailOpen}
         width="min(560px, calc(100vw - 24px))"
-        onClose={() => setDetailOpen(false)}
+        onClose={() => {setDetailOpen(false);setInvestigatingAlert(false);}}
       >
         <Spin spinning={detailLoading}>
           {detailAlert && (
@@ -948,8 +1022,18 @@ const AlertCenter = () => {
                 </SemanticStatusTag>
               </Descriptions.Item>
               <Descriptions.Item label={t("alertCenter.attackMac")}>
-                <NetworkIdentifier value={detailAlert.attackMac} kind="mac" />
+                <HostMacLink mac={detailAlert.attackMac} customer={alertCustomer(detailAlert.metadata) || effectiveCustomerId} />
+                {detailAlert.attackMac && <Button type="link" onClick={() => setInvestigatingAlert(true)}>调查与处置</Button>}
+                {investigatingAlert && detailAlert.attackMac && <Modal open width={1100} footer={null}
+                  title="主机调查" onCancel={() => setInvestigatingAlert(false)}>
+                  <Suspense fallback={<Spin />}>
+                    <HostInvestigation hostMac={detailAlert.attackMac} hostCustomer={alertCustomer(detailAlert.metadata) || effectiveCustomerId}/>
+                  </Suspense>
+                </Modal>}
               </Descriptions.Item>
+              {detailAssetNote?.assetName && <Descriptions.Item label={t("nav.hostInventory")}>
+                {[detailAssetNote.assetName, detailAssetNote.businessTag, detailAssetNote.ownerName].filter(Boolean).join(" · ")}
+              </Descriptions.Item>}
               <Descriptions.Item label={t("alertCenter.threatScore")}>
                 {detailAlert.threatScore?.toFixed(2) || "-"}
               </Descriptions.Item>

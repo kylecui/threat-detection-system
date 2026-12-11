@@ -1,0 +1,21 @@
+.tds-report-page { min-width: 0; font-variant-numeric: tabular-nums; }
+.tds-report-page h1 { font-size: 1.5rem; line-height: 1.3; font-weight: 650; margin: 0; }
+.tds-report-page h2, .tds-report-preview h2 { font-size: 1.05rem; margin: 1.5rem 0 .65rem; }
+.tds-report-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.tds-report-form { justify-content: flex-start; margin-top: .6rem; }
+.tds-report-pager { margin-top: .75rem; }
+.tds-report-schedules { max-width: 42rem; }
+.tds-report-schedules .tds-report-toolbar { display: grid; grid-template-columns: minmax(5rem,1fr) 2fr auto; padding: .65rem 0; margin: 0; }
+.tds-report-preview { font-variant-numeric: tabular-nums; }
+.tds-report-preview p { white-space: pre-line; }
+.tds-report-table-scroll { overflow-x: auto; }
+.tds-report-preview table { border-collapse: collapse; width: 100%; }
+.tds-report-preview th, .tds-report-preview td { padding: .6rem .7rem; text-align: start; border-bottom: 1px solid color-mix(in srgb, currentColor 19%, transparent); overflow-wrap: anywhere; }
+.tds-report-preview th { background: color-mix(in srgb, currentColor 6%, transparent); }
+.tds-triage-table .ant-btn-link { padding-inline: 0; white-space: normal; text-align: start; height: auto; }
+.tds-report-critical { font-weight: 700; color: #b63b26; }
+[data-theme='dark'] .tds-report-critical { color: #ff927d; }
+@media (max-width: 480px) {
+  .tds-report-toolbar { align-items: flex-start; }
+  .tds-report-form .ant-segmented { max-width: 100%; }
+}

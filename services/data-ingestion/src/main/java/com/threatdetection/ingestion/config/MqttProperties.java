@@ -9,6 +9,7 @@ public class MqttProperties {
     private String brokerUrl = "tcp://localhost:1883";
     private String clientId = "data-ingestion-${random.uuid}";
     private String topicFilter = "jz/+/logs/#";
+    private String sharedGroup = "ingestion-group";
     private int qos = 1;
     private String username;
     private String password;
@@ -45,6 +46,21 @@ public class MqttProperties {
 
     public void setTopicFilter(String topicFilter) {
         this.topicFilter = topicFilter;
+    }
+
+    public String getSharedGroup() {
+        return sharedGroup;
+    }
+
+    public void setSharedGroup(String sharedGroup) {
+        this.sharedGroup = sharedGroup;
+    }
+
+    public String getSubscriptionTopic() {
+        if (sharedGroup == null || sharedGroup.isBlank() || topicFilter.startsWith("$share/")) {
+            return topicFilter;
+        }
+        return "$share/" + sharedGroup + "/" + topicFilter;
     }
 
     public int getQos() {

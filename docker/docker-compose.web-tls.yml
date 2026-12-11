@@ -1,0 +1,7 @@
+services:
+  frontend:
+    ports:
+      - "${FRONTEND_HTTPS_PORT:-443}:443"
+    volumes:
+      - ../frontend/https.conf:/etc/nginx/conf.d/https.conf:ro
+      - ${FRONTEND_HTTPS_CERT_DIR:-/etc/tds-web/tls}:/etc/tds-web/tls:ro

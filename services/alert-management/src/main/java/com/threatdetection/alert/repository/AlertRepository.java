@@ -87,13 +87,24 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
            "AND a.lastNotifiedAt IS NOT NULL AND a.lastNotifiedAt < :thresholdTime")
     List<Alert> findAlertsNeedingEscalation(@Param("thresholdTime") LocalDateTime thresholdTime);
 
-    long countByEscalationLevelGreaterThan(Integer level);
-
     /**
-     * 查找未解决的告警
+     * 告警总数、未解决数、升级数及平均解决时间（分钟）
      */
-    @Query("SELECT a FROM Alert a WHERE a.status NOT IN ('RESOLVED', 'ARCHIVED')")
-    List<Alert> findUnresolvedAlerts();
+    @Query("""
+            SELECT COUNT(a) AS total,
+                   COUNT(CASE WHEN a.status NOT IN ('RESOLVED', 'ARCHIVED') THEN 1 END) AS unresolved,
+                   COUNT(CASE WHEN a.escalationLevel > 0 THEN 1 END) AS escalated,
+                   AVG(TIMESTAMPDIFF(MINUTE, a.createdAt, a.resolvedAt)) AS averageResolutionTime
+            FROM Alert a
+            """)
+    AnalyticsTotals summarizeAnalytics();
+
+    interface AnalyticsTotals {
+        long getTotal();
+        long getUnresolved();
+        long getEscalated();
+        Double getAverageResolutionTime();
+    }
 
     /**
      * 统计告警数量按状态分组
@@ -113,11 +124,6 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("SELECT a.source, COUNT(a) FROM Alert a GROUP BY a.source")
     List<Object[]> countAlertsBySource();
 
-    /**
-     * 计算平均解决时间（分钟）
-     */
-    @Query("SELECT AVG(TIMESTAMPDIFF(MINUTE, a.createdAt, a.resolvedAt)) FROM Alert a WHERE a.resolvedAt IS NOT NULL")
-    Double calculateAverageResolutionTime();
 
     /**
      * 查找最近的告警（用于去重检查）
@@ -211,6 +217,30 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
             countQuery = "SELECT COUNT(DISTINCT attack_mac) FROM alerts WHERE attack_mac IS NOT NULL AND (CAST(metadata AS jsonb) ->> 'customerId') = :customerId",
             nativeQuery = true)
     Page<Object[]> findGroupedAlertsByCustomerId(@Param("customerId") String customerId, Pageable pageable);
+
+    String TENANT_SCOPE = " EXISTS (SELECT FROM customers c JOIN tenants t ON t.id=c.tenant_id " +
+            "WHERE c.customer_id=(CAST(alerts.metadata AS jsonb)->>'customerId') AND c.tenant_id=:tenant " +
+            "AND c.status='ACTIVE' AND t.status='ACTIVE' AND (CAST(:customer AS text) IS NULL OR c.customer_id=:customer)) ";
+    String SCOPED_LIST_FILTER = TENANT_SCOPE +
+            "AND (CAST(:status AS text) IS NULL OR status=:status) AND (CAST(:severity AS text) IS NULL OR severity=:severity) " +
+            "AND (CAST(:start AS timestamp) IS NULL OR created_at>=:start) AND (CAST(:end AS timestamp) IS NULL OR created_at<=:end)";
+    String SCOPED_GROUP_FILTER = "attack_mac IS NOT NULL AND " + TENANT_SCOPE +
+            "AND (CAST(:status AS text) IS NULL OR status=:status)";
+
+    @Query(value="SELECT * FROM alerts WHERE " + SCOPED_LIST_FILTER,
+           countQuery="SELECT count(*) FROM alerts WHERE " + SCOPED_LIST_FILTER,nativeQuery=true)
+    Page<Alert> findForTenant(@Param("tenant") Long tenant,@Param("customer") String customer,
+            @Param("status") String status,@Param("severity") String severity,
+            @Param("start") LocalDateTime start,@Param("end") LocalDateTime end,Pageable pageable);
+
+    @Query(value="SELECT attack_mac,(array_agg(severity ORDER BY CASE severity " +
+            "WHEN 'CRITICAL' THEN 5 WHEN 'HIGH' THEN 4 WHEN 'MEDIUM' THEN 3 WHEN 'LOW' THEN 2 ELSE 1 END DESC))[1]," +
+            "MAX(threat_score),COUNT(*),COUNT(*) FILTER(WHERE status NOT IN ('RESOLVED','ARCHIVED')),MAX(created_at) " +
+            "FROM alerts WHERE " + SCOPED_GROUP_FILTER + " GROUP BY attack_mac " +
+            "ORDER BY MAX(threat_score) DESC NULLS LAST,MAX(created_at) DESC,attack_mac",
+            countQuery="SELECT count(DISTINCT attack_mac) FROM alerts WHERE " + SCOPED_GROUP_FILTER,nativeQuery=true)
+    Page<Object[]> findGroupedForTenant(@Param("tenant") Long tenant,@Param("customer") String customer,
+            @Param("status") String status,Pageable pageable);
 
     /**
      * 查找相似告警（用于智能去重）

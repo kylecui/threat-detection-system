@@ -1,4 +1,61 @@
 {
+  "reports": {
+    "chooseCustomer": "Select a customer",
+    "chooseTenant": "Select a tenant in the header",
+    "start": "Start date",
+    "end": "End date",
+    "generate": "Generate report",
+    "generateFailed": "Could not generate the report",
+    "downloadFailed": "Download failed",
+    "history": "Report history",
+    "type": "Report type",
+    "created": "Generated",
+    "delivery": "Delivery",
+    "export": "Download",
+    "empty": "No reports for this customer",
+    "loadFailed": "Could not load the data",
+    "retry": "Retry",
+    "previous": "Previous",
+    "next": "Next",
+    "schedules": "Scheduled reports",
+    "inactive": "Disabled",
+    "configure": "Configure schedule",
+    "confirmSchedule": "Save schedule",
+    "cancel": "Cancel",
+    "saved": "Schedule saved",
+    "saveFailed": "Could not save the schedule",
+    "webhook": "Use the customer’s configured webhook",
+    "webhookEffect": "The report summary and link will be sent to this customer’s configured webhook.",
+    "narrative": "Executive summary",
+    "refresh": "Refresh",
+    "hostReview": "Generate host review",
+    "kind": {
+      "WEEKLY": "Weekly",
+      "MONTHLY": "Monthly",
+      "CUSTOM": "Custom dates",
+      "HOST": "Host review"
+    },
+    "state": {
+      "NOT_REQUESTED": "Not scheduled",
+      "PENDING": "Pending",
+      "SENDING": "Sending",
+      "SENT": "Sent",
+      "FAILED": "Failed",
+      "UNCONFIGURED": "No webhook configured"
+    },
+    "triage": {
+      "customer": "Customer",
+      "openHigh": "Open high-risk alerts",
+      "activeHosts": "Active compromised hosts",
+      "sniffers": "Sniffing hosts",
+      "highApt": "High-risk APT hosts",
+      "devices": "Online / total",
+      "lastAttack": "Latest attack",
+      "action": "Investigate",
+      "hosts": "View hosts",
+      "search": "Search customers"
+    }
+  },
   "threatList": {
     "startDate": "Start Date",
     "detectionTier": "Detection Tier",
@@ -615,6 +672,8 @@
     "threatIndicatorManagement": "Threat Indicator Management"
   },
   "nav": {
+    "reports": "Report center",
+    "triage": "Customer risk triage",
     "admin": "Admin",
     "notificationConfig": "Notifications",
     "alerts": "Alert Center",
@@ -630,6 +689,7 @@
     "investigate": "Investigate",
     "pluginConfig": "Plugins",
     "tenants": "Tenant Management",
+    "hostInventory": "Host inventory",
     "deviceControl": "Device control",
     "pipeline": "Pipeline Health",
     "intel": "Threat Intel",

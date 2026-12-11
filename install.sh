@@ -826,7 +826,7 @@ rollback_install() {
   systemctl stop "$WATCHDOG_SERVICE_NAME" "$UNIT_NAME" >/dev/null 2>&1 || true
   if [[ -f "$TARGET_DIR/.env" && -f "$TARGET_DIR/docker/docker-compose.yml" ]]; then
     if $TARGET_EXISTED; then
-      compose_in "$TARGET_DIR" down --remove-orphans >/dev/null 2>&1 || true
+      compose_in "$TARGET_DIR" stop >/dev/null 2>&1 || true
     else
       compose_in "$TARGET_DIR" down -v --rmi local --remove-orphans >/dev/null 2>&1 || true
     fi
@@ -879,6 +879,8 @@ on_exit() {
   exit "$rc"
 }
 trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 show_remove_plan() {
   cat <<EOF
@@ -1046,7 +1048,15 @@ SQL
     46-threat-window-idempotency.sql \
     47-overview-query-performance.sql \
     48-threat-intel-feed-contract.sql \
-    49-notification-runtime-reliability.sql; do
+    49-notification-runtime-reliability.sql \
+    50-emqx-device-authentication.sql \
+    51-monthly-event-partitions.sql \
+    52-overview-rollups.sql \
+    53-sentinel-host-investigation.sql \
+    54-security-reports.sql \
+    55-overview-concurrent-writes.sql \
+    56-report-alert-json-parallel-safety.sql \
+    57-device-telemetry-indexes.sql; do
     migration="$TARGET_DIR/docker/$migration_name"
     [[ -f "$migration" ]] || die "Database upgrade is missing: docker/$migration_name"
 
@@ -1067,6 +1077,13 @@ SQL
     applied_count=$((applied_count + 1))
   done
   ok "Database upgrades checked (applied=$applied_count, already_present=$skipped_count)"
+}
+
+seed_emqx_ingestion_credentials() {
+  compose_in "$TARGET_DIR" exec -T postgres sh -ec \
+    'PGOPTIONS="-c client_min_messages=warning -c log_statement=none -c log_min_error_statement=panic" psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /run/tds-emqx-bootstrap.sql' \
+    >/dev/null
+  ok "EMQX ingestion service credentials initialized"
 }
 
 wait_for_platform_readiness() {
@@ -1197,7 +1214,8 @@ verify_runtime() {
   compose_in "$TARGET_DIR" exec -T --user 9999:9999 stream-processing \
     sh -ec 'test -w /opt/flink/checkpoints && test "$(stat -c %u:%g /opt/flink/checkpoints)" = 9999:9999' \
     || { warn "Flink checkpoint volume is not writable by the Flink runtime user"; return 1; }
-  curl -fsS --connect-timeout 3 --max-time 10 http://127.0.0.1:8080/actuator/health >/dev/null
+  compose_in "$TARGET_DIR" exec -T data-ingestion \
+    curl -fsS --connect-timeout 3 --max-time 10 http://127.0.0.1:8080/actuator/health >/dev/null
   curl -fsS --connect-timeout 3 --max-time 10 http://127.0.0.1:8888/actuator/health >/dev/null
   curl -fsS --connect-timeout 3 --max-time 10 http://127.0.0.1:3000/ >/dev/null
   verify_v1_syslog_listener
@@ -1225,7 +1243,7 @@ print_summary() {
   Install path  : $TARGET_DIR
   Web console   : http://$host_ip:3000
   API gateway   : http://$host_ip:8888
-  Ingestion API : http://$host_ip:8080/api/v1/logs/ingest
+  Ingestion API : http://data-ingestion:8080/api/v1/logs/ingest (internal Compose network)
   V1 syslog     : $host_ip:9080/tcp
   V2 MQTT       : tcp://$host_ip:1883
   Boot service  : systemctl status $UNIT_NAME
@@ -1258,6 +1276,9 @@ ok "Docker Compose configuration validated"
 validate_compose_ports
 
 if ! $NO_START; then
+  compose_release "$SRC_ROOT" "$PREPARED_ENV" config --format json \
+    | python3 "$SCRIPT_DIR/validate_ingress_tls.py" "$TARGET_DIR" \
+    || die "Ingestion TLS preflight failed; the running installation was left in place"
   if ! prefetch_container_images; then
     if $DOCKER_PRESENT_AT_START; then
       print_existing_docker_mirror_guidance
@@ -1268,9 +1289,10 @@ fi
 
 prepare_rollback
 backup_existing_install
+systemctl stop "$WATCHDOG_TIMER_NAME" "$WATCHDOG_SERVICE_NAME" >/dev/null 2>&1 || true
 systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
 if [[ -f "$TARGET_DIR/.env" && -f "$TARGET_DIR/docker/docker-compose.yml" ]]; then
-  compose_in "$TARGET_DIR" down --remove-orphans || warn "Previous Compose stack did not stop cleanly"
+  compose_in "$TARGET_DIR" stop || die "Previous Compose stack did not stop cleanly"
 fi
 
 sync_release_tree
@@ -1286,10 +1308,13 @@ fi
 
 info "Building container images (the first installation can take a long time)..."
 build_container_images
-info "Starting the Docker Compose stack through systemd..."
-systemctl start "$UNIT_NAME"
+info "Preparing PostgreSQL before starting the ingestion services..."
+compose_in "$TARGET_DIR" up -d --no-deps postgres
 wait_for_service postgres 180
 apply_database_upgrades
+seed_emqx_ingestion_credentials
+info "Starting the Docker Compose stack through systemd..."
+systemctl start "$UNIT_NAME"
 verify_runtime
 systemctl start "$WATCHDOG_TIMER_NAME"
 

@@ -16,19 +16,19 @@ import type {
  */
 class AlertService {
   /** 获取告警列表 (分页) */
-  async getAlerts(filter: AlertQueryFilter): Promise<PaginatedResponse<Alert>> {
+  async getAlerts(filter: AlertQueryFilter, signal?: AbortSignal): Promise<PaginatedResponse<Alert>> {
     const response = await apiClient.get<PaginatedResponse<Alert>>(
       '/api/v1/alerts',
-      { params: filter }
+      { params: filter, signal, timeout: 5_500 }
     );
     return response.data;
   }
 
   /** 获取分组告警列表 */
-  async getGroupedAlerts(filter: AlertQueryFilter): Promise<PaginatedResponse<GroupedAlertResponse>> {
+  async getGroupedAlerts(filter: AlertQueryFilter, signal?: AbortSignal): Promise<PaginatedResponse<GroupedAlertResponse>> {
     const response = await apiClient.get<PaginatedResponse<GroupedAlertResponse>>(
       '/api/v1/alerts/grouped',
-      { params: filter }
+      { params: filter, signal, timeout: 5_500 }
     );
     return response.data;
   }
@@ -106,9 +106,10 @@ class AlertService {
   }
 
   /** 获取告警分析 */
-  async getAnalytics(): Promise<AlertAnalytics> {
+  async getAnalytics(signal?: AbortSignal): Promise<AlertAnalytics> {
     const response = await apiClient.get<AlertAnalytics>(
-      '/api/v1/alerts/analytics'
+      '/api/v1/alerts/analytics',
+      { signal, timeout: 3_000, maxRetries: 0, suppressGlobalError: true }
     );
     return response.data;
   }

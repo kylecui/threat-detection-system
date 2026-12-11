@@ -2,24 +2,34 @@ package com.threatdetection.assessment.service;
 
 import com.threatdetection.assessment.dto.*;
 import com.threatdetection.assessment.model.ThreatAssessment;
+import com.threatdetection.assessment.repository.AssessmentPagination;
 import com.threatdetection.assessment.repository.ThreatAssessmentRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -44,6 +54,11 @@ public class ThreatQueryService {
     private static final Logger log = LoggerFactory.getLogger(ThreatQueryService.class);
     
     private final ThreatAssessmentRepository repository;
+    private final OverviewSnapshotCache overviewCache;
+    private final OverviewReadStore overviewStore;
+    private final Executor overviewExecutor;
+    private final boolean rollupsEnabled;
+    private final AssessmentPagination assessmentPagination;
     
     // 常用端口名称映射
     private static final Map<Integer, String> PORT_NAMES = Map.ofEntries(
@@ -75,7 +90,19 @@ public class ThreatQueryService {
     );
     
     public ThreatQueryService(ThreatAssessmentRepository repository) {
+        this(repository, null, null, Runnable::run, false, null);
+    }
+
+    @Autowired
+    public ThreatQueryService(ThreatAssessmentRepository repository, OverviewSnapshotCache overviewCache,
+                              OverviewReadStore overviewStore, @Qualifier("overviewExecutor") Executor overviewExecutor,
+                              @Value("${overview.rollups-enabled:false}") boolean rollupsEnabled, AssessmentPagination assessmentPagination) {
         this.repository = repository;
+        this.overviewCache = overviewCache;
+        this.overviewStore = overviewStore;
+        this.overviewExecutor = overviewExecutor;
+        this.rollupsEnabled = rollupsEnabled;
+        this.assessmentPagination = assessmentPagination;
     }
     
     /**
@@ -94,17 +121,16 @@ public class ThreatQueryService {
     }
 
     @Transactional
-    @CacheEvict(value = "overviewSnapshots", allEntries = true)
     public void deleteAssessment(Long id, String customerId, Long tenantId) {
         ThreatAssessment assessment = repository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Assessment not found: " + id));
         verifyDeleteScope(assessment, customerId, tenantId);
         repository.delete(assessment);
+        invalidateOverviewAfterCommit(List.of(assessment));
         log.info("Deleted assessment id={} customerId={} tenantId={}", id, customerId, tenantId);
     }
 
     @Transactional
-    @CacheEvict(value = "overviewSnapshots", allEntries = true)
     public int deleteAssessments(List<Long> ids, String customerId, Long tenantId) {
         LinkedHashSet<Long> uniqueIds = new LinkedHashSet<>(ids);
         List<ThreatAssessment> assessments = repository.findAllById(uniqueIds);
@@ -113,8 +139,29 @@ public class ThreatQueryService {
         }
         assessments.forEach(assessment -> verifyDeleteScope(assessment, customerId, tenantId));
         repository.deleteAllInBatch(assessments);
+        invalidateOverviewAfterCommit(assessments);
         log.info("Deleted {} assessments customerId={} tenantId={}", assessments.size(), customerId, tenantId);
         return assessments.size();
+    }
+
+    private void invalidateOverviewAfterCommit(List<ThreatAssessment> assessments) {
+        if (overviewCache == null || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        Set<String> scopes = new HashSet<>();
+        assessments.stream().map(ThreatAssessment::getCustomerId).distinct().forEach(customer -> {
+            scopes.add(OverviewSnapshotCache.customerScope(customer));
+            Long tenant = overviewStore.tenantForCustomer(customer);
+            if (tenant != null) {
+                scopes.add(OverviewSnapshotCache.tenantScope(tenant));
+            }
+        });
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                scopes.forEach(overviewCache::invalidate);
+            }
+        });
     }
 
     private void verifyDeleteScope(ThreatAssessment assessment, String customerId, Long tenantId) {
@@ -172,7 +219,8 @@ public class ThreatQueryService {
             spec = spec.and((root, query, cb) -> cb.equal(root.get("detectionTier"), detectionTier));
         }
 
-        Page<ThreatAssessment> assessmentPage = repository.findAll(spec, pageable);
+        Page<ThreatAssessment> assessmentPage = assessmentPagination == null ? repository.findAll(spec, pageable)
+                : assessmentPagination.find(spec, pageable);
         
         return assessmentPage.map(this::convertToDetailResponse);
     }
@@ -185,7 +233,9 @@ public class ThreatQueryService {
         }
 
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "assessmentTime"));
-        Page<ThreatAssessment> assessmentPage = repository.findByCustomerIdInOrderByAssessmentTimeDesc(customerIds, pageable);
+        Page<ThreatAssessment> assessmentPage = assessmentPagination == null
+                ? repository.findByCustomerIdInOrderByAssessmentTimeDesc(customerIds, pageable)
+                : assessmentPagination.find((root, query, cb) -> root.get("customerId").in(customerIds), pageable);
 
         return assessmentPage.map(this::convertToDetailResponse);
     }
@@ -229,57 +279,69 @@ public class ThreatQueryService {
         return toStatisticsResponse("TENANT", repository.getStatisticsAggregateForCustomers(customerIds));
     }
 
-    @Cacheable(
-            value = "overviewSnapshots",
-            key = "(#customerId == null ? '' : #customerId) + ':' + (#tenantId == null ? '' : #tenantId) + ':' + #hours",
-            sync = true
-    )
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public OverviewSnapshotResponse getOverviewSnapshot(String customerId, Long tenantId, int hours) {
-        int safeHours = Math.max(1, Math.min(hours, 24 * 90));
-        Instant now = Instant.now();
-        boolean dailyBuckets = safeHours > 48;
-        int bucketCount = dailyBuckets ? Math.max(1, (int) Math.ceil(safeHours / 24.0)) : safeHours;
-        Instant bucketEnd = dailyBuckets
-                ? now.truncatedTo(ChronoUnit.DAYS)
-                : now.truncatedTo(ChronoUnit.HOURS);
-        Instant since = dailyBuckets
-                ? bucketEnd.minus(bucketCount - 1L, ChronoUnit.DAYS)
-                : bucketEnd.minus(bucketCount - 1L, ChronoUnit.HOURS);
-
-        if (customerId != null && !customerId.isBlank()) {
-            List<Object[]> rawTrend = dailyBuckets
-                    ? repository.getDailyTrend(customerId, since, now)
-                    : repository.getHourlyTrend(customerId, since, now);
-            return OverviewSnapshotResponse.builder()
-                    .generatedAt(now)
-                    .statistics(toStatisticsResponse(customerId,
-                            repository.getStatisticsAggregateSince(customerId, since)))
-                    .trend(fillTrendBuckets(rawTrend, since, bucketEnd, dailyBuckets))
-                    .portDistribution(toPortDistribution(repository.getPortDistributionRows(customerId, since, 15)))
-                    .nonPortProtocols(toNonPortProtocols(repository.getNonPortProtocolRows(customerId, since)))
-                    .topAttackers(getTopAttackers(customerId, 10, safeHours))
-                    .recentThreats(repository.findDistinctRecentByCustomer(customerId, since, 10).stream()
-                            .map(this::convertToDetailResponse).collect(Collectors.toList()))
-                    .build();
-        }
-        if (tenantId == null) {
+        String customer = customerId == null || customerId.isBlank() ? null : customerId;
+        if (customer == null && tenantId == null) {
             throw new IllegalArgumentException("customer_id or tenant_id is required");
         }
-        List<Object[]> rawTrend = dailyBuckets
-                ? repository.getDailyTrendForTenant(tenantId, since, now)
-                : repository.getHourlyTrendForTenant(tenantId, since, now);
+        int safeHours = Math.max(1, Math.min(hours, 24 * 90));
+        String scope = customer != null ? OverviewSnapshotCache.customerScope(customer)
+                : OverviewSnapshotCache.tenantScope(tenantId);
+        Supplier<OverviewSnapshotResponse> load = () -> loadOverview(customer, tenantId, safeHours);
+        return overviewCache == null ? load.get() : overviewCache.get(scope, safeHours, load);
+    }
+
+    private OverviewSnapshotResponse loadOverview(String customer, Long tenant, int hours) {
+        Instant now = Instant.now();
+        boolean daily = hours > 48;
+        ChronoUnit unit = daily ? ChronoUnit.DAYS : ChronoUnit.HOURS;
+        int buckets = daily ? (hours + 23) / 24 : hours;
+        Instant bucketEnd = now.truncatedTo(unit);
+        Instant since = bucketEnd.minus(buckets - 1L, unit);
+        boolean customerScope = customer != null;
+        boolean useRollups = daily && rollupsEnabled;
+
+        var statistics = overviewQuery(() -> useRollups ? overviewStore.statistics(customer, tenant, since)
+                : customerScope ? repository.getStatisticsAggregateSince(customer, since)
+                : repository.getStatisticsAggregateForTenantSince(tenant, since));
+        var trend = overviewQuery(() -> {
+            if (useRollups) {
+                return overviewStore.trend(customer, tenant, since, bucketEnd, now);
+            }
+            if (daily) {
+                return customerScope ? repository.getDailyTrend(customer, since, now)
+                        : repository.getDailyTrendForTenant(tenant, since, now);
+            }
+            return customerScope ? repository.getHourlyTrend(customer, since, now)
+                    : repository.getHourlyTrendForTenant(tenant, since, now);
+        });
+        var ports = overviewQuery(() -> useRollups ? overviewStore.ports(customer, tenant, since)
+                : customerScope ? repository.getPortDistributionRows(customer, since, 15)
+                : repository.getPortDistributionRowsForTenant(tenant, since, 15));
+        var protocols = overviewQuery(() -> useRollups ? overviewStore.protocols(customer, tenant, since)
+                : customerScope ? repository.getNonPortProtocolRows(customer, since)
+                : repository.getNonPortProtocolRowsForTenant(tenant, since));
+        var attackers = overviewQuery(() -> customerScope ? getTopAttackers(customer, 10, hours)
+                : repository.findTopAttackersForTenant(tenant, since, 10).stream()
+                        .map(this::convertToTopAttackerResponse).toList());
+        var recent = overviewQuery(() -> (customerScope ? repository.findDistinctRecentByCustomer(customer, since, 10)
+                : repository.findDistinctRecentByTenant(tenant, since, 10)).stream()
+                .map(this::convertToDetailResponse).toList());
+
         return OverviewSnapshotResponse.builder()
                 .generatedAt(now)
-                .statistics(toStatisticsResponse("TENANT",
-                        repository.getStatisticsAggregateForTenantSince(tenantId, since)))
-                .trend(fillTrendBuckets(rawTrend, since, bucketEnd, dailyBuckets))
-                .portDistribution(toPortDistribution(repository.getPortDistributionRowsForTenant(tenantId, since, 15)))
-                .nonPortProtocols(toNonPortProtocols(repository.getNonPortProtocolRowsForTenant(tenantId, since)))
-                .topAttackers(repository.findTopAttackersForTenant(tenantId, since, 10).stream()
-                        .map(this::convertToTopAttackerResponse).collect(Collectors.toList()))
-                .recentThreats(repository.findDistinctRecentByTenant(tenantId, since, 10).stream()
-                        .map(this::convertToDetailResponse).collect(Collectors.toList()))
+                .statistics(toStatisticsResponse(customerScope ? customer : "TENANT", statistics.join()))
+                .trend(fillTrendBuckets(trend.join(), since, bucketEnd, daily))
+                .portDistribution(toPortDistribution(ports.join()))
+                .nonPortProtocols(toNonPortProtocols(protocols.join()))
+                .topAttackers(attackers.join())
+                .recentThreats(recent.join())
                 .build();
+    }
+
+    private <T> CompletableFuture<T> overviewQuery(Supplier<T> query) {
+        return CompletableFuture.supplyAsync(query, overviewExecutor);
     }
 
     private List<TrendDataPoint> fillTrendBuckets(List<Object[]> rows,
@@ -466,8 +528,11 @@ public class ThreatQueryService {
      */
     public Page<GroupedThreatResponse> getGroupedAssessmentList(String customerId, int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
-        Page<Object[]> rawPage = repository.findGroupedByCustomerId(customerId, pageable);
-        return rawPage.map(this::convertToGroupedResponse);
+        List<Object[]> rows = repository.findGroupedByCustomerId(customerId, pageable);
+        if (rows.isEmpty() && page > 0) {
+            return new PageImpl<>(List.of(), pageable, repository.countGroupedForCustomers(List.of(customerId)));
+        }
+        return groupedPage(rows, pageable);
     }
 
     /**
@@ -475,8 +540,19 @@ public class ThreatQueryService {
      */
     public Page<GroupedThreatResponse> getTenantGroupedAssessmentList(List<String> customerIds, int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
-        Page<Object[]> rawPage = repository.findGroupedByCustomerIds(customerIds, pageable);
-        return rawPage.map(this::convertToGroupedResponse);
+        if (customerIds == null || customerIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        List<Object[]> rows = repository.findGroupedByCustomerIds(customerIds, pageable);
+        if (rows.isEmpty() && page > 0) {
+            return new PageImpl<>(List.of(), pageable, repository.countGroupedForCustomers(customerIds));
+        }
+        return groupedPage(rows, pageable);
+    }
+
+    private Page<GroupedThreatResponse> groupedPage(List<Object[]> rows, Pageable pageable) {
+        long total = rows.isEmpty() ? 0 : number(rows.get(0)[8]).longValue();
+        return new PageImpl<>(rows.stream().map(this::convertToGroupedResponse).toList(), pageable, total);
     }
     
     /**
@@ -495,6 +571,7 @@ public class ThreatQueryService {
         response.setAttackCount(assessment.getAttackCount());
         response.setUniqueIps(assessment.getUniqueIps());
         response.setUniquePorts(assessment.getUniquePorts());
+        response.setMitre(MitreEvidence.forAssessment(assessment.getUniquePorts(), assessment.getUniqueIps()));
         response.setUniqueDevices(assessment.getUniqueDevices());
         response.setAssessmentTime(assessment.getAssessmentTime());
         response.setCreatedAt(assessment.getCreatedAt());

@@ -63,6 +63,7 @@ server:
 # use 8888 instead of 8088 to align with docker-compose exposure
   port: ${SERVER_PORT:8888}
   shutdown: graceful
+  forward-headers-strategy: none
   
   # 错误处理
   error:
@@ -73,10 +74,18 @@ server:
 
 # 网关配置
 gateway:
+  redis-operation-timeout-ms: ${GATEWAY_REDIS_OPERATION_TIMEOUT_MS:250}
+  auth-cache:
+    ttl-seconds: ${AUTH_CACHE_TTL_SECONDS:30}
   rate-limit:
     enabled: ${RATE_LIMIT_ENABLED:true}
-    capacity: ${RATE_LIMIT_CAPACITY:100}  # 令牌桶容量
-    refill-rate: ${RATE_LIMIT_REFILL_RATE:10}  # 每秒填充令牌数
+    capacity: ${RATE_LIMIT_CAPACITY:100}
+    refill-rate: ${RATE_LIMIT_REFILL_RATE:10}
+    user-capacity: ${RATE_LIMIT_USER_CAPACITY:100}
+    user-burst-bonus: ${RATE_LIMIT_USER_BURST_BONUS:100}
+    user-refill-rate: ${RATE_LIMIT_USER_REFILL_RATE:10}
+    trusted-proxies: "${RATE_LIMIT_TRUSTED_PROXIES:}"
+    trusted-proxy-hosts: "${RATE_LIMIT_TRUSTED_PROXY_HOSTS:}"
   health-check:
     data-ingestion-url: ${DATA_INGESTION_HEALTH_URL:http://localhost:8080/actuator/health}
     stream-processing-url: ${STREAM_PROCESSING_HEALTH_URL:http://localhost:8081/overview}

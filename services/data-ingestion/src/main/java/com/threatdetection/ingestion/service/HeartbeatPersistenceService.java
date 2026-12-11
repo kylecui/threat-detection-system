@@ -1,11 +1,10 @@
 package com.threatdetection.ingestion.service;
 
-import com.threatdetection.ingestion.model.DeviceInventoryEntity;
-import com.threatdetection.ingestion.model.DiscoveredHostEntity;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.threatdetection.ingestion.model.HeartbeatEvent;
 import com.threatdetection.ingestion.model.TopologySnapshotEntity;
-import com.threatdetection.ingestion.repository.DeviceInventoryRepository;
-import com.threatdetection.ingestion.repository.DiscoveredHostRepository;
+import com.threatdetection.ingestion.repository.HeartbeatWriteRepository;
 import com.threatdetection.ingestion.repository.TopologySnapshotRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,27 +13,29 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Service
 public class HeartbeatPersistenceService {
 
     private static final Logger logger = LoggerFactory.getLogger(HeartbeatPersistenceService.class);
 
-    private final DeviceInventoryRepository deviceInventoryRepository;
     private final TopologySnapshotRepository topologySnapshotRepository;
-    private final DiscoveredHostRepository discoveredHostRepository;
+    private final HeartbeatWriteRepository heartbeatWriteRepository;
     private final DevSerialToCustomerMappingService customerMappingService;
+    private final ObjectMapper objectMapper;
 
     public HeartbeatPersistenceService(
-            DeviceInventoryRepository deviceInventoryRepository,
             TopologySnapshotRepository topologySnapshotRepository,
-            DiscoveredHostRepository discoveredHostRepository,
-            DevSerialToCustomerMappingService customerMappingService
+            HeartbeatWriteRepository heartbeatWriteRepository,
+            DevSerialToCustomerMappingService customerMappingService,
+            ObjectMapper objectMapper
     ) {
-        this.deviceInventoryRepository = deviceInventoryRepository;
         this.topologySnapshotRepository = topologySnapshotRepository;
-        this.discoveredHostRepository = discoveredHostRepository;
+        this.heartbeatWriteRepository = heartbeatWriteRepository;
         this.customerMappingService = customerMappingService;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
@@ -45,21 +46,8 @@ public class HeartbeatPersistenceService {
         }
         Instant now = Instant.now();
         Instant snapshotInstant = heartbeat.getTimestamp().atZone(ZoneId.systemDefault()).toInstant();
-
-        DeviceInventoryEntity inventory = deviceInventoryRepository.findById(heartbeat.getDeviceId())
-                .orElseGet(() -> {
-                    DeviceInventoryEntity newEntity = new DeviceInventoryEntity();
-                    newEntity.setDeviceId(heartbeat.getDeviceId());
-                    newEntity.setCreatedAt(now);
-                    return newEntity;
-                });
-
-        inventory.setCustomerId(heartbeat.getCustomerId());
-        inventory.setFirmwareVersion(heartbeat.getFirmwareVersion());
-        inventory.setUptime(heartbeat.getUptimeSec());
-        inventory.setLastSeen(snapshotInstant);
-        inventory.setUpdatedAt(now);
-        deviceInventoryRepository.save(inventory);
+        // The inventory row serializes writes for the same device across ingestion replicas.
+        boolean current = heartbeatWriteRepository.upsertInventory(heartbeat, snapshotInstant, now);
 
         TopologySnapshotEntity snapshot = new TopologySnapshotEntity();
         snapshot.setDeviceId(heartbeat.getDeviceId());
@@ -72,37 +60,37 @@ public class HeartbeatPersistenceService {
         topologySnapshotRepository.save(snapshot);
 
         int hostsUpserted = 0;
-        if (heartbeat.getDevices() != null) {
-            for (HeartbeatEvent.DiscoveredHostData hostData : heartbeat.getDevices()) {
-                if (hostData.getMacAddress() == null || hostData.getMacAddress().isBlank()) {
-                    continue;
-                }
-                if (hostData.getIpAddress() == null || hostData.getIpAddress().isBlank()) {
-                    continue;
-                }
-
-                DiscoveredHostEntity hostEntity = discoveredHostRepository
-                        .findByDeviceIdAndMacAddress(heartbeat.getDeviceId(), hostData.getMacAddress())
-                        .orElseGet(() -> {
-                            DiscoveredHostEntity newHost = new DiscoveredHostEntity();
-                            newHost.setDeviceId(heartbeat.getDeviceId());
-                            newHost.setCustomerId(heartbeat.getCustomerId());
-                            newHost.setMacAddress(hostData.getMacAddress());
-                            newHost.setFirstSeen(now);
-                            return newHost;
-                        });
-
-                hostEntity.setCustomerId(heartbeat.getCustomerId());
-                hostEntity.setIpAddress(hostData.getIpAddress());
-                hostEntity.setVlanId(hostData.getVlanId());
-                hostEntity.setDecoy(hostData.isDecoy());
-                hostEntity.setLastSeen(now);
-                discoveredHostRepository.save(hostEntity);
-                hostsUpserted++;
+        if (current && heartbeat.getDevices() != null && !heartbeat.getDevices().isEmpty()) {
+            ArrayNode hosts = discoveredHosts(heartbeat);
+            if (!hosts.isEmpty()) {
+                hostsUpserted = heartbeatWriteRepository.upsertHosts(
+                        heartbeat.getDeviceId(), heartbeat.getCustomerId(), hosts, now);
             }
         }
 
         logger.debug("Persisted heartbeat: deviceId={}, customerId={}, hostsUpserted={}",
                 heartbeat.getDeviceId(), heartbeat.getCustomerId(), hostsUpserted);
+    }
+
+    private ArrayNode discoveredHosts(HeartbeatEvent heartbeat) {
+        // PostgreSQL cannot update the same conflict key twice in one INSERT.
+        // Keep the last valid observation for each MAC, as the previous loop did.
+        Map<String, HeartbeatEvent.DiscoveredHostData> distinct = new LinkedHashMap<>();
+        for (HeartbeatEvent.DiscoveredHostData host : heartbeat.getDevices()) {
+            if (host != null && host.getMacAddress() != null && !host.getMacAddress().isBlank()
+                    && host.getIpAddress() != null && !host.getIpAddress().isBlank()) {
+                distinct.put(host.getMacAddress(), host);
+            }
+        }
+
+        ArrayNode rows = objectMapper.createArrayNode();
+        for (HeartbeatEvent.DiscoveredHostData host : distinct.values()) {
+            rows.addObject()
+                    .put("mac_address", host.getMacAddress())
+                    .put("ip_address", host.getIpAddress())
+                    .put("vlan_id", host.getVlanId())
+                    .put("is_decoy", host.isDecoy());
+        }
+        return rows;
     }
 }

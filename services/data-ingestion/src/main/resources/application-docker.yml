@@ -79,4 +79,3 @@ ingestion:
 mqtt:
   enabled: true
   broker-url: tcp://emqx:1883
-  client-id: data-ingestion-mqtt

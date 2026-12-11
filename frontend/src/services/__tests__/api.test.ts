@@ -137,6 +137,25 @@ describe('api service', () => {
     expect(getCustomerId()).toBe('customer-from-user');
   });
 
+  test('does not retry a gateway timeout or report a cancelled read', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const config = await hoisted.getRequestFulfilled()!(buildConfig('/api/v1/alerts/grouped'));
+    config.suppressGlobalError = true;
+    now.mockReturnValue(15_000);
+    const unavailable = new AxiosError('Unavailable', '503', config, {}, {
+      status: 503, statusText: 'Unavailable', headers: {}, data: {}, config,
+    });
+    await expect(hoisted.getResponseRejected()!(unavailable)).rejects.toBe(unavailable);
+
+    config.suppressGlobalError = false;
+    const controller = new AbortController();
+    config.signal = controller.signal;
+    controller.abort();
+    const cancelled = new AxiosError('Cancelled', AxiosError.ERR_CANCELED, config);
+    await expect(hoisted.getResponseRejected()!(cancelled)).rejects.toBe(cancelled);
+    expect(hoisted.messageErrorMock).not.toHaveBeenCalled();
+  });
+
   test('administrator all-customer scope never falls back to a stale legacy customer', () => {
     localStorage.setItem('customer_id', 'stale-customer');
     localStorage.setItem('user', JSON.stringify({ roles: ['TENANT_ADMIN'] }));

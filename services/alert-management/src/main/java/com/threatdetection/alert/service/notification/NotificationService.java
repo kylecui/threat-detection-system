@@ -13,13 +13,16 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -137,15 +140,24 @@ public class NotificationService {
     }
 
     private void sendWebhook(Notification notification) {
-        Map<String, String> configuredHeaders = resolveWebhookHeaders(notification.getCustomerId());
-        webClientBuilder.build()
-                .post()
-                .uri(notification.getRecipient())
-                .headers(headers -> configuredHeaders.forEach(headers::set))
-                .bodyValue(createWebhookPayload(notification))
-                .retrieve()
-                .toBodilessEntity()
-                .block();
+        postWebhook(notification.getRecipient(),notification.getCustomerId(),createWebhookPayload(notification),null).block();
+    }
+
+    public boolean sendSecurityReport(String customer, String id, Map<String, String> payload) {
+        var settings=customerNotificationConfigRepository.findByCustomerIdAndIsActive(customer,true).orElse(null);
+        if (settings==null || !Boolean.TRUE.equals(settings.getWebhookEnabled()) || settings.getWebhookUrl()==null
+                || settings.getWebhookUrl().isBlank()) return false;
+        postWebhook(settings.getWebhookUrl(),customer,payload,id).block(Duration.ofSeconds(8));
+        return true;
+    }
+
+    private Mono<ResponseEntity<Void>> postWebhook(String recipient, String customer, Object payload, String idempotencyKey) {
+        Map<String,String> configuredHeaders=resolveWebhookHeaders(customer);
+        return webClientBuilder.build().post().uri(recipient)
+                .headers(headers->{
+                    configuredHeaders.forEach(headers::set);
+                    if (idempotencyKey!=null) headers.set("Idempotency-Key",idempotencyKey);
+                }).bodyValue(payload).retrieve().toBodilessEntity();
     }
 
     private Map<String, String> resolveWebhookHeaders(String customerId) {

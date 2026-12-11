@@ -116,6 +116,21 @@ class V2EventParserServiceTest {
     }
 
     @Test
+    void rejectsTopicIdentityMismatchBeforeResolvingCustomer() {
+        String payload = """
+                {
+                  "v": 2, "device_id": "jz-sniff-001", "seq": 5,
+                  "ts": "2026-03-23T10:30:00+08:00", "type": "heartbeat",
+                  "data": {"uptime_sec": 12, "total_guards": 1, "online_devices": 1}
+                }
+                """;
+
+        assertTrue(parserService.parseV2Event("jz/another-device/logs/heartbeat", payload).isEmpty());
+        assertTrue(parserService.parseV2Event("jz/jz-sniff-001/logs/attack", payload).isEmpty());
+        Mockito.verifyNoInteractions(mappingService);
+    }
+
+    @Test
     void parseDeferredTypesReturnEmpty() {
         String[] types = {"sniffer", "threat", "bg", "audit", "policy"};
 

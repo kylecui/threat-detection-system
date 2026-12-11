@@ -10,18 +10,39 @@ x-common-env: &common-env
   LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB: "INFO"
   
   # Hibernate optimization
-  SPRING_JPA_OPEN_IN_VIEW: "true"
+  SPRING_JPA_OPEN_IN_VIEW: "false"
+  JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=65.0 -XX:InitialRAMPercentage=15.0}
   SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL: "false"
   SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DB_POOL_MAX_SIZE:-10}
   SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: ${DB_POOL_MIN_IDLE:-2}
-  SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT: 3000
+  SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT: ${DB_POOL_CONNECTION_TIMEOUT_MS:-3000}
+
+x-flink-db-env: &flink-db-env
+  DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}
+  DB_USER: ${POSTGRES_USER:-threat_user}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
 
 services:
   postgres:
     image: postgres:15-alpine
     hostname: postgres
-    ports: ["5432:5432"]
+    expose: ["5432"]
+    shm_size: ${POSTGRES_SHM_SIZE:-512M}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-6GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-200}
     environment:
+      EMQX_POSTGRES_PASSWORD: ${EMQX_POSTGRES_PASSWORD:-}
+      MQTT_INGESTION_PASSWORD: ${MQTT_INGESTION_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-threat_detection}
       POSTGRES_USER: ${POSTGRES_USER:-threat_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -77,6 +98,15 @@ services:
       - ./47-overview-query-performance.sql:/docker-entrypoint-initdb.d/47-overview-query-performance.sql
       - ./48-threat-intel-feed-contract.sql:/docker-entrypoint-initdb.d/48-threat-intel-feed-contract.sql
       - ./49-notification-runtime-reliability.sql:/docker-entrypoint-initdb.d/49-notification-runtime-reliability.sql
+      - ./50-emqx-device-authentication.sql:/docker-entrypoint-initdb.d/50-emqx-device-authentication.sql
+      - ./51-monthly-event-partitions.sql:/docker-entrypoint-initdb.d/51-monthly-event-partitions.sql
+      - ./52-overview-rollups.sql:/docker-entrypoint-initdb.d/52-overview-rollups.sql
+      - ./53-sentinel-host-investigation.sql:/docker-entrypoint-initdb.d/53-sentinel-host-investigation.sql
+      - ./54-security-reports.sql:/docker-entrypoint-initdb.d/54-security-reports.sql
+      - ./55-overview-concurrent-writes.sql:/docker-entrypoint-initdb.d/55-overview-concurrent-writes.sql
+      - ./56-report-alert-json-parallel-safety.sql:/docker-entrypoint-initdb.d/56-report-alert-json-parallel-safety.sql
+      - ./57-device-telemetry-indexes.sql:/docker-entrypoint-initdb.d/57-device-telemetry-indexes.sql
+      - ./emqx-ingestion-bootstrap.sql:/run/tds-emqx-bootstrap.sql:ro
     networks:
       - threat-detection-network
     healthcheck:
@@ -85,24 +115,35 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${POSTGRES_CPU_LIMIT:-3.0}"
+          memory: ${POSTGRES_MEMORY_LIMIT:-3G}
     restart: unless-stopped
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.4.0
     hostname: zookeeper
-    ports: ["2181:2181"]
+    expose: ["2181"]
     environment:
+      KAFKA_HEAP_OPTS: ${ZOOKEEPER_HEAP_OPTS:--Xms128m -Xmx256m}
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
     networks:
       - threat-detection-network
+    deploy:
+      resources:
+        limits:
+          cpus: "${ZOOKEEPER_CPU_LIMIT:-0.5}"
+          memory: ${ZOOKEEPER_MEMORY_LIMIT:-384M}
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
     hostname: redis
-    ports: ["6379:6379"]
-    command: redis-server --appendonly yes
+    expose: ["6379"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAX_MEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     networks:
       - threat-detection-network
     healthcheck:
@@ -111,18 +152,24 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${REDIS_CPU_LIMIT:-0.5}"
+          memory: ${REDIS_MEMORY_LIMIT:-512M}
     restart: unless-stopped
 
   logstash:
     build: ../infrastructure/logging/logstash
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-logstash:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-logstash:${RELEASE_VERSION:-4.0.2}
     depends_on:
       - kafka
     ports:
-      - "9080:9080/tcp"  # rsyslog 无 TLS
-      - "9081:9081/tcp"  # rsyslog TLS 预留
-      - "9600:9600"      # 监控 API
+      - "${SYSLOG_TCP_BIND_ADDR:-0.0.0.0}:${SYSLOG_TCP_HOST_PORT:-9080}:9080/tcp"
+    expose: ["9600"]
     environment:
+      LS_JAVA_OPTS: ${LOGSTASH_JAVA_OPTIONS:--Xms256m -Xmx512m}
+      PIPELINE_WORKERS: ${LOGSTASH_PIPELINE_WORKERS:-2}
       KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
     volumes:
       - logstash_data:/usr/share/logstash/data
@@ -135,24 +182,49 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "${LOGSTASH_CPU_LIMIT:-1.0}"
+          memory: ${LOGSTASH_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   emqx:
     image: emqx/emqx:5.5.1
     hostname: emqx
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
-      - "1883:1883"      # MQTT TCP
-      - "8883:8883"      # MQTT TLS (预留)
-      - "${EMQX_WS_HOST_PORT:-18084}:8083" # MQTT WebSocket (host:container)
-      - "18083:18083"    # EMQX Dashboard
+      - "${EMQX_TCP_BIND_ADDR:-0.0.0.0}:${EMQX_TCP_HOST_PORT:-1883}:1883"
+      - "127.0.0.1:${EMQX_WS_HOST_PORT:-18084}:8083"
+    expose: ["18083"]
     environment:
-      # Single-node deployment: let the image derive node.name from its current
-      # container IP so `emqx ctl status` can reach the running Erlang node.
-      # Allow anonymous for dev; production should disable
-      EMQX_ALLOW_ANONYMOUS: "true"
-      EMQX_LOADED_PLUGINS: "emqx_dashboard"
-      EMQX_LISTENER__TCP__EXTERNAL: "1883"
-      EMQX_LISTENER__WS__EXTERNAL: "8083"
+      # EMQX 5.5.1 applies the limiter per connection, before MQTT routing.
+      EMQX_LISTENERS__TCP__DEFAULT__LIMITER: &emqx-publisher-limiter >-
+        {"client":{"messages":{"rate":"${EMQX_PUBLISH_MESSAGES_RATE:-250/s}","burst":"${EMQX_PUBLISH_BURST_TOKENS:-650}/100ms"}}}
+      EMQX_LISTENERS__SSL__DEFAULT__LIMITER: *emqx-publisher-limiter
+      EMQX_LISTENERS__WS__DEFAULT__LIMITER: *emqx-publisher-limiter
+      EMQX_LISTENERS__WSS__DEFAULT__LIMITER: *emqx-publisher-limiter
+      # The collector has a dedicated authenticated listener on the Docker network.
+      EMQX_LISTENERS__TCP__COLLECTOR__BIND: "${EMQX_COLLECTOR_PORT:-1884}"
+      EMQX_LISTENERS__TCP__COLLECTOR__ZONE: collector
+      EMQX_LISTENERS__TCP__COLLECTOR__MAX_CONNECTIONS: "4"
+      EMQX_LISTENERS__TCP__COLLECTOR__ENABLE_AUTHN: quick_deny_anonymous
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__MECHANISM: password_based
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__BACKEND: postgresql
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__ENABLE: "true"
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__SERVER: '"postgres:5432"'
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__DATABASE: '"${POSTGRES_DB:-threat_detection}"'
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__USERNAME: tds_emqx
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__PASSWORD: '"${EMQX_POSTGRES_PASSWORD:-}"'
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__PASSWORD_HASH_ALGORITHM__NAME: bcrypt
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__POOL_SIZE: ${EMQX_AUTH_DB_POOL_SIZE:-4}
+      EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__QUERY: '"SELECT password_hash FROM public.mqtt_ingestion_password($${username}, $${clientid}) WHERE $${username} = ''tds-ingestion''"'
+      EMQX_ZONES__COLLECTOR__FORCE_SHUTDOWN__MAX_HEAP_SIZE: ${EMQX_COLLECTOR_MAX_HEAP:-128MB}
+      EMQX_ZONES__COLLECTOR__FORCE_SHUTDOWN__MAX_MAILBOX_SIZE: ${EMQX_COLLECTOR_MAX_MAILBOX:-8192}
+      EMQX_ZONES__COLLECTOR__MQTT__MAX_MQUEUE_LEN: ${EMQX_COLLECTOR_MAX_QUEUE:-4096}
+      EMQX_ZONES__COLLECTOR__MQTT__MAX_INFLIGHT: ${EMQX_COLLECTOR_MAX_INFLIGHT:-256}
     volumes:
       - emqx_data:/opt/emqx/data
       - emqx_log:/opt/emqx/log
@@ -167,11 +239,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.0'
-          memory: 512M
-        reservations:
-          cpus: '0.5'
-          memory: 256M
+          cpus: "${EMQX_CPU_LIMIT:-1.0}"
+          memory: ${EMQX_MEMORY_LIMIT:-1536M}
     restart: unless-stopped
 
   kafka:
@@ -179,8 +248,9 @@ services:
     hostname: kafka
     depends_on:
       - zookeeper
-    ports: ["9092:9092", "9101:9101"]
+    expose: ["9092", "9101", "29092"]
     environment:
+      KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xms256m -Xmx768m}
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
@@ -199,6 +269,11 @@ services:
       timeout: 10s
       retries: 10
       start_period: 180s
+    deploy:
+      resources:
+        limits:
+          cpus: "${KAFKA_CPU_LIMIT:-1.5}"
+          memory: ${KAFKA_MEMORY_LIMIT:-1536M}
     restart: unless-stopped
 
   data-ingestion:
@@ -211,14 +286,34 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-data-ingestion:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-data-ingestion:${RELEASE_VERSION:-4.0.2}
     hostname: data-ingestion
     depends_on:
-      - kafka
-      - redis
-    ports: ["8080:8080"]
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_started
+      emqx:
+        condition: service_healthy
+    expose: ["8080"]
     environment:
       <<: *common-env
+      INGEST_HEARTBEAT_WORKERS: ${INGEST_HEARTBEAT_WORKERS:-6}
+      INGEST_HEARTBEAT_QUEUE_PER_WORKER: ${INGEST_HEARTBEAT_QUEUE_PER_WORKER:-64}
+      INGEST_HEARTBEAT_PER_DEVICE_LIMIT: ${INGEST_HEARTBEAT_PER_DEVICE_LIMIT:-6}
+      INGEST_HEARTBEAT_MAX_PAYLOAD_BYTES: ${INGEST_HEARTBEAT_MAX_PAYLOAD_BYTES:-524288}
+      INGEST_HEARTBEAT_SHUTDOWN_SECONDS: ${INGEST_HEARTBEAT_SHUTDOWN_SECONDS:-10}
+      INGEST_MQTT_PER_DEVICE_LIMIT: ${INGEST_MQTT_PER_DEVICE_LIMIT:-6000}
+      INGEST_MQTT_PER_DEVICE_BURST_PER_SECOND: ${INGEST_MQTT_PER_DEVICE_BURST_PER_SECOND:-400}
+      INGEST_MQTT_RATE_WINDOW_SECONDS: ${INGEST_MQTT_RATE_WINDOW_SECONDS:-60}
+      INGEST_MQTT_TRACKED_DEVICES: ${INGEST_MQTT_TRACKED_DEVICES:-4096}
+      MQTT_TOPIC_FILTER: ${MQTT_TOPIC_FILTER:-jz/+/logs/#}
+      MQTT_QOS: ${MQTT_QOS:-1}
+      MQTT_RECONNECT_DELAY_MS: ${MQTT_RECONNECT_DELAY_MS:-30000}
+      MQTT_SHARED_GROUP: ${MQTT_SHARED_GROUP-ingestion-group}
+      MQTT_BROKER_URL: tcp://emqx:${EMQX_COLLECTOR_PORT:-1884}
+      MQTT_USERNAME: tds-ingestion
+      MQTT_PASSWORD: ${MQTT_INGESTION_PASSWORD:-}
       SPRING_PROFILES_ACTIVE: docker
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}
@@ -245,11 +340,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.5'
-          memory: 1G
-        reservations:
-          cpus: '1.0'
-          memory: 768M
+          cpus: "${INGESTION_CPU_LIMIT:-1.5}"
+          memory: ${INGESTION_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   stream-processing:
@@ -261,7 +353,7 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-4.0.2}
     hostname: stream-processing
     depends_on:
       kafka:
@@ -272,10 +364,13 @@ services:
         condition: service_completed_successfully
       flink-checkpoint-init:
         condition: service_completed_successfully
-    ports: ["8081:8081"]
+    expose: ["8081"]
     environment:
+      <<: *flink-db-env
+      JAVA_TOOL_OPTIONS: ${FLINK_JAVA_TOOL_OPTIONS:--XX:+ExitOnOutOfMemoryError}
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: stream-processing
+        jobmanager.memory.process.size: ${FLINK_JM_MEMORY:-1024m}
         parallelism.default: ${FLINK_PARALLELISM:-2}
         taskmanager.numberOfTaskSlots: ${FLINK_TASK_SLOTS:-4}
         rest.port: 8081
@@ -290,10 +385,8 @@ services:
       OUTPUT_TOPIC: threat-alerts
       AGGREGATION_TOPIC: minute-aggregations
       JDBC_SINK_PARALLELISM: ${FLINK_JDBC_SINK_PARALLELISM:-2}
+      ATTACK_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}?reWriteBatchedInserts=${FLINK_ATTACK_JDBC_REWRITE:-true}
       APT_SINK_PARALLELISM: ${FLINK_APT_SINK_PARALLELISM:-1}
-      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}
-      DB_USER: ${POSTGRES_USER:-threat_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       
       # ✅ 端口权重服务配置 (Port Weight Service Integration)
       THREAT_ASSESSMENT_SERVICE_URL: http://threat-assessment:8082
@@ -323,15 +416,12 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
-          memory: 2G
-        reservations:
-          cpus: '1.5'
-          memory: 1.5G
+          cpus: "${FLINK_JM_CPU_LIMIT:-1.0}"
+          memory: ${FLINK_JM_MEMORY_LIMIT:-1280M}
     restart: unless-stopped
 
   flink-checkpoint-init:
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-4.0.2}
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -341,22 +431,29 @@ services:
     restart: "no"
 
   taskmanager:
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-stream-processing:${RELEASE_VERSION:-4.0.2}
     hostname: taskmanager
     depends_on:
       stream-processing:
         condition: service_started
     environment:
+      <<: *flink-db-env
+      JAVA_TOOL_OPTIONS: ${FLINK_JAVA_TOOL_OPTIONS:--XX:+ExitOnOutOfMemoryError}
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: stream-processing
         taskmanager.numberOfTaskSlots: ${FLINK_TASK_SLOTS:-4}
-        taskmanager.memory.process.size: 1728m
+        taskmanager.memory.process.size: ${FLINK_TM_MEMORY:-1536m}
         state.checkpoints.dir: file:///opt/flink/checkpoints
     command: "taskmanager"
     networks:
       - threat-detection-network
     volumes:
       - flink_checkpoints:/opt/flink/checkpoints
+    deploy:
+      resources:
+        limits:
+          cpus: "${FLINK_TM_CPU_LIMIT:-2.0}"
+          memory: ${FLINK_TM_MEMORY_LIMIT:-1792M}
     restart: unless-stopped
 
   threat-assessment:
@@ -368,12 +465,12 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-threat-assessment:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-threat-assessment:${RELEASE_VERSION:-4.0.2}
     hostname: threat-assessment
     depends_on:
       - kafka
       - postgres
-    ports: ["8083:8083"]
+    expose: ["8083"]
     environment:
       <<: *common-env
       SPRING_PROFILES_ACTIVE: docker
@@ -384,6 +481,19 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       ML_WEIGHT_ENABLED: "true"
       ML_WEIGHT_CACHE_TTL: "300"
+      EVENT_PAGE_COUNT_LIMIT: ${EVENT_PAGE_COUNT_LIMIT:-10000}
+      OVERVIEW_ROLLUPS_ENABLED: ${OVERVIEW_ROLLUPS_ENABLED:-true}
+      OVERVIEW_CACHE_TTL_SECONDS: ${OVERVIEW_CACHE_TTL_SECONDS:-20}
+      OVERVIEW_QUERY_WORKERS: ${OVERVIEW_QUERY_WORKERS:-4}
+      OVERVIEW_QUERY_QUEUE_CAPACITY: ${OVERVIEW_QUERY_QUEUE_CAPACITY:-96}
+      OVERVIEW_ROLLUP_DELAY_MS: ${OVERVIEW_ROLLUP_DELAY_MS:-5000}
+      OVERVIEW_ROLLUP_BATCH_SIZE: ${OVERVIEW_ROLLUP_BATCH_SIZE:-16}
+      REPORT_RENDER_TOKEN: ${REPORT_RENDER_TOKEN:?REPORT_RENDER_TOKEN is required}
+      REPORT_TRIAGE_TTL_SECONDS: ${REPORT_TRIAGE_TTL_SECONDS:-15}
+      REPORT_SCHEDULER_DELAY_MS: ${REPORT_SCHEDULER_DELAY_MS:-30000}
+      DATA_RETENTION_DAYS: ${DATA_RETENTION_DAYS:-90}
+      DATA_RETENTION_ENABLED: ${DATA_RETENTION_ENABLED:-true}
+      DATA_RETENTION_INTERVAL_MS: ${DATA_RETENTION_INTERVAL_MS:-3600000}
     networks:
       - threat-detection-network
     healthcheck:
@@ -396,11 +506,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
-          memory: 2G
-        reservations:
-          cpus: '1.0'
-          memory: 1G
+          cpus: "${ASSESSMENT_CPU_LIMIT:-1.5}"
+          memory: ${ASSESSMENT_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   alert-management:
@@ -412,7 +519,7 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-alert-management:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-alert-management:${RELEASE_VERSION:-4.0.2}
     hostname: alert-management
     depends_on:
       - kafka
@@ -422,6 +529,10 @@ services:
     expose: ["8082"]
     environment:
       <<: *common-env
+      SENTINEL_V2_ENABLED: ${SENTINEL_V2_ENABLED:-true}
+      SENTINEL_V2_WORKERS: ${SENTINEL_V2_WORKERS:-1}
+      SENTINEL_V2_POLL_RECORDS: ${SENTINEL_V2_POLL_RECORDS:-80}
+      SENTINEL_V2_SNIFFER_MIN_RESPONSES: ${SENTINEL_V2_SNIFFER_MIN_RESPONSES:-3}
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-threat_user}
@@ -461,11 +572,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
-          memory: 2G
-        reservations:
-          cpus: '1.0'
-          memory: 1G
+          cpus: "${ALERT_CPU_LIMIT:-1.5}"
+          memory: ${ALERT_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   customer-management:
@@ -477,16 +585,22 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-customer-management:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-customer-management:${RELEASE_VERSION:-4.0.2}
     hostname: customer-management
     depends_on:
       - postgres
+      - redis
     # Internal service only. In particular, do not expose the real notification
     # test proxy directly on the host and bypass gateway authorization.
     expose: ["8084"]
     environment:
       <<: *common-env
+      DEVICE_EVENT_PAGE_COUNT_LIMIT: ${EVENT_PAGE_COUNT_LIMIT:-10000}
       SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      AUTH_CACHE_TTL_SECONDS: ${AUTH_CACHE_TTL_SECONDS:-30}
+      GATEWAY_REDIS_OPERATION_TIMEOUT_MS: ${GATEWAY_REDIS_OPERATION_TIMEOUT_MS:-250}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-threat_detection}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-threat_user}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -495,6 +609,7 @@ services:
       SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: org.hibernate.dialect.PostgreSQLDialect
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,metrics,prometheus,mappings
       DEVICE_EXPECTED_HEARTBEAT_INTERVAL_SECONDS: ${DEVICE_EXPECTED_HEARTBEAT_INTERVAL_SECONDS:-1800}
+      DEVICE_TELEMETRY_STATEMENT_TIMEOUT_MS: ${DEVICE_TELEMETRY_STATEMENT_TIMEOUT_MS:-1800}
       DEVICE_HEARTBEAT_DELAYED_AFTER_SECONDS: ${DEVICE_HEARTBEAT_DELAYED_AFTER_SECONDS:-2100}
       DEVICE_HEARTBEAT_OFFLINE_AFTER_SECONDS: ${DEVICE_HEARTBEAT_OFFLINE_AFTER_SECONDS:-3900}
       DEVICE_DATA_ACTIVE_WINDOW_SECONDS: ${DEVICE_DATA_ACTIVE_WINDOW_SECONDS:-2100}
@@ -512,11 +627,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.5'
-          memory: 1.5G
-        reservations:
-          cpus: '1.0'
-          memory: 1G
+          cpus: "${CUSTOMER_CPU_LIMIT:-1.0}"
+          memory: ${CUSTOMER_MEMORY_LIMIT:-768M}
     restart: unless-stopped
 
   threat-intelligence:
@@ -527,12 +639,12 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-threat-intelligence:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-threat-intelligence:${RELEASE_VERSION:-4.0.2}
     hostname: threat-intelligence
     depends_on:
       postgres:
         condition: service_healthy
-    ports: ["8085:8085"]
+    expose: ["8085"]
     environment:
       <<: *common-env
       SPRING_PROFILES_ACTIVE: docker
@@ -558,11 +670,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.5'
-          memory: 1G
-        reservations:
-          cpus: '0.5'
-          memory: 512M
+          cpus: "${INTELLIGENCE_CPU_LIMIT:-1.0}"
+          memory: ${INTELLIGENCE_MEMORY_LIMIT:-768M}
     restart: unless-stopped
 
   tire:
@@ -571,13 +680,14 @@ services:
       dockerfile: Dockerfile
       args:
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-tire:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-tire:${RELEASE_VERSION:-4.0.2}
     hostname: tire
     environment:
       TIRE_FERNET_KEY: ${TIRE_FERNET_KEY:?TIRE_FERNET_KEY is required}
       SESSION_SECRET_KEY: ${TIRE_SESSION_SECRET:?TIRE_SESSION_SECRET is required}
       LLM_RUNTIME_CONFIG_URL: http://api-gateway:8888/internal/v1/runtime-config/llm/effective
       LLM_RUNTIME_SERVICE_TOKEN: ${TIRE_INTERNAL_SERVICE_TOKEN:?TIRE_INTERNAL_SERVICE_TOKEN is required}
+      REPORT_RENDER_TOKEN: ${REPORT_RENDER_TOKEN:?REPORT_RENDER_TOKEN is required}
       LLM_RUNTIME_CACHE_TTL_SECONDS: 45
       LLM_RUNTIME_STALE_TTL_SECONDS: 3600
       ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
@@ -598,6 +708,11 @@ services:
       timeout: 10s
       retries: 5
       start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "${TIRE_CPU_LIMIT:-1.0}"
+          memory: ${TIRE_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   api-gateway:
@@ -609,7 +724,7 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-api-gateway:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-api-gateway:${RELEASE_VERSION:-4.0.2}
     hostname: api-gateway
     depends_on:
       - redis
@@ -625,9 +740,17 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       SERVER_PORT: 8888
-      RATE_LIMIT_ENABLED: "true"
-      RATE_LIMIT_CAPACITY: 100
-      RATE_LIMIT_REFILL_RATE: 10
+      AUTH_CACHE_TTL_SECONDS: ${AUTH_CACHE_TTL_SECONDS:-30}
+      GATEWAY_REDIS_OPERATION_TIMEOUT_MS: ${GATEWAY_REDIS_OPERATION_TIMEOUT_MS:-250}
+      SPRING_R2DBC_POOL_MAX_SIZE: ${GATEWAY_DB_POOL_MAX_SIZE:-10}
+      RATE_LIMIT_ENABLED: "${RATE_LIMIT_ENABLED:-true}"
+      RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-100}
+      RATE_LIMIT_REFILL_RATE: ${RATE_LIMIT_REFILL_RATE:-10}
+      RATE_LIMIT_USER_CAPACITY: ${RATE_LIMIT_USER_CAPACITY:-100}
+      RATE_LIMIT_USER_BURST_BONUS: ${RATE_LIMIT_USER_BURST_BONUS:-100}
+      RATE_LIMIT_USER_REFILL_RATE: ${RATE_LIMIT_USER_REFILL_RATE:-10}
+      RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-}
+      RATE_LIMIT_TRUSTED_PROXY_HOSTS: ${RATE_LIMIT_TRUSTED_PROXY_HOSTS:-frontend}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-threat_detection}
@@ -649,11 +772,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
-          memory: 1.5G
-        reservations:
-          cpus: '1.0'
-          memory: 1G
+          cpus: "${GATEWAY_CPU_LIMIT:-1.5}"
+          memory: ${GATEWAY_MEMORY_LIMIT:-1G}
     restart: unless-stopped
 
   config-server:
@@ -665,9 +785,9 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-config-server:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-config-server:${RELEASE_VERSION:-4.0.2}
     hostname: config-server
-    ports: ["8899:8899"]
+    expose: ["8899"]
     environment:
       <<: *common-env
       SPRING_PROFILES_ACTIVE: native
@@ -686,11 +806,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.0'
-          memory: 512M
-        reservations:
-          cpus: '0.5'
-          memory: 256M
+          cpus: "${CONFIG_CPU_LIMIT:-1.0}"
+          memory: ${CONFIG_MEMORY_LIMIT:-512M}
     restart: unless-stopped
 
   ml-detection:
@@ -699,12 +816,12 @@ services:
       dockerfile: Dockerfile
       args:
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-ml-detection:${RELEASE_VERSION:-3.1.39}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-ml-detection:${RELEASE_VERSION:-4.0.2}
     hostname: ml-detection
     depends_on:
       - kafka
       - postgres
-    ports: ["8086:8086"]
+    expose: ["8086"]
     environment:
       ML_SERVICE_PORT: 8086
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -729,11 +846,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '2.0'
-          memory: 2G
-        reservations:
-          cpus: '1.0'
-          memory: 1G
+          cpus: "${ML_CPU_LIMIT:-1.5}"
+          memory: ${ML_MEMORY_LIMIT:-1536M}
     restart: unless-stopped
 
   frontend:
@@ -742,8 +856,9 @@ services:
       dockerfile: Dockerfile
       args:
         USE_CHINA_MIRROR: ${USE_CHINA_MIRROR:-false}
-        VITE_APP_VERSION: ${RELEASE_VERSION:-3.1.39}
-    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-frontend:${RELEASE_VERSION:-3.1.39}
+        VITE_APP_VERSION: ${RELEASE_VERSION:-4.0.2}
+        VITE_ASSET_BASE_URL: ${VITE_ASSET_BASE_URL:-/}
+    image: ${COMPOSE_PROJECT_NAME:-threat-detection}-frontend:${RELEASE_VERSION:-4.0.2}
     hostname: frontend
     ports:
       - "3000:80"
@@ -761,6 +876,11 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "${FRONTEND_CPU_LIMIT:-0.5}"
+          memory: ${FRONTEND_MEMORY_LIMIT:-192M}
     restart: unless-stopped
 
   topic-init:

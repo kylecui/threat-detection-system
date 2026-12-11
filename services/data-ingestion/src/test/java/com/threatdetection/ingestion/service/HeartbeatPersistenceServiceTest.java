@@ -1,20 +1,29 @@
 package com.threatdetection.ingestion.service;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.threatdetection.ingestion.model.DeviceInventoryEntity;
 import com.threatdetection.ingestion.model.DiscoveredHostEntity;
 import com.threatdetection.ingestion.model.HeartbeatEvent;
 import com.threatdetection.ingestion.model.TopologySnapshotEntity;
 import com.threatdetection.ingestion.repository.DeviceInventoryRepository;
 import com.threatdetection.ingestion.repository.DiscoveredHostRepository;
+import com.threatdetection.ingestion.repository.HeartbeatWriteRepository;
 import com.threatdetection.ingestion.repository.TopologySnapshotRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,6 +33,7 @@ import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @ActiveProfiles("test")
+@Import(HeartbeatPersistenceServiceTest.H2Writes.class)
 class HeartbeatPersistenceServiceTest {
 
     @Autowired
@@ -166,6 +176,89 @@ class HeartbeatPersistenceServiceTest {
                 .orElseThrow();
         assertEquals("192.168.1.200", newHost.getIpAddress());
         assertFalse(newHost.isDecoy());
+    }
+
+    @Test
+    void persistsLatestObservationPerMacAndKeepsOtherDevicesSeparate() {
+        var latest = buildHeartbeat("device-a", "customer-001", "2.1.0", 2, 1, 0,
+                List.of(host("AA:BB:CC:DD:EE:01", "192.168.1.100", 1, false),
+                        host("AA:BB:CC:DD:EE:01", "192.168.1.101", 2, true),
+                        host("AA:BB:CC:DD:EE:02", "", 0, false)));
+        heartbeatPersistenceService.persistHeartbeat(latest);
+        var earlier = buildHeartbeat("device-a", "customer-001", "2.0.0", 1, 1, 0,
+                List.of(host("AA:BB:CC:DD:EE:01", "192.168.1.100", 1, false)));
+        earlier.setTimestamp(latest.getTimestamp().minusMinutes(1));
+        heartbeatPersistenceService.persistHeartbeat(earlier);
+        heartbeatPersistenceService.persistHeartbeat(
+                buildHeartbeat("device-b", "customer-001", "2.1.0", 1, 1, 0,
+                        List.of(host("AA:BB:CC:DD:EE:01", "192.168.1.102", 1, false))));
+
+        assertEquals(2, discoveredHostRepository.count());
+        var current = discoveredHostRepository.findByDeviceIdAndMacAddress("device-a", "AA:BB:CC:DD:EE:01").orElseThrow();
+        assertEquals("192.168.1.101", current.getIpAddress());
+        assertEquals(2, current.getVlanId());
+        assertTrue(current.isDecoy());
+        assertEquals("2.1.0", deviceInventoryRepository.findById("device-a").orElseThrow().getFirmwareVersion());
+        assertEquals(2, topologySnapshotRepository.findByDeviceIdOrderBySnapshotTimeDesc("device-a").size());
+    }
+
+    @TestConfiguration
+    static class H2Writes {
+        @Primary
+        @Bean
+        HeartbeatWriteRepository h2HeartbeatWriteRepository(JdbcTemplate jdbc) {
+            // The service integration tests use H2. Its PostgreSQL mode cannot
+            // parse ON CONFLICT DO UPDATE; native SQL is covered in PostgreSQL.
+            return new HeartbeatWriteRepository(jdbc) {
+                @Override
+                public boolean upsertInventory(HeartbeatEvent heartbeat, Instant eventTime, Instant now) {
+                    var seen = eventTime.atOffset(ZoneOffset.UTC);
+                    var updated = now.atOffset(ZoneOffset.UTC);
+                    if (jdbc.update("""
+                            UPDATE device_inventory SET customer_id=?, firmware_version=?, uptime=?,
+                                last_seen=?, updated_at=?
+                            WHERE device_id=? AND (last_seen IS NULL OR last_seen <= ?)
+                            """, heartbeat.getCustomerId(), heartbeat.getFirmwareVersion(), heartbeat.getUptimeSec(),
+                            seen, updated, heartbeat.getDeviceId(), seen) == 1) {
+                        return true;
+                    }
+                    if (jdbc.queryForObject("SELECT count(*) FROM device_inventory WHERE device_id=?", Integer.class,
+                            heartbeat.getDeviceId()) > 0) {
+                        return false;
+                    }
+                    jdbc.update("""
+                            INSERT INTO device_inventory
+                                (device_id, customer_id, firmware_version, uptime, last_seen, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """, heartbeat.getDeviceId(), heartbeat.getCustomerId(), heartbeat.getFirmwareVersion(),
+                            heartbeat.getUptimeSec(), seen, updated, updated);
+                    return true;
+                }
+
+                @Override
+                public int upsertHosts(String deviceId, String customerId, ArrayNode hosts, Instant now) {
+                    var observed = now.atOffset(ZoneOffset.UTC);
+                    for (var host : hosts) {
+                        String mac = host.get("mac_address").asText();
+                        String ip = host.get("ip_address").asText();
+                        int vlan = host.get("vlan_id").asInt();
+                        boolean decoy = host.get("is_decoy").asBoolean();
+                        int updated = jdbc.update("""
+                                UPDATE discovered_hosts SET customer_id=?, ip_address=?, vlan_id=?, is_decoy=?, last_seen=?
+                                WHERE device_id=? AND mac_address=?
+                                """, customerId, ip, vlan, decoy, observed, deviceId, mac);
+                        if (updated == 0) {
+                            jdbc.update("""
+                                    INSERT INTO discovered_hosts
+                                        (device_id, customer_id, mac_address, ip_address, vlan_id, is_decoy, first_seen, last_seen)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                    """, deviceId, customerId, mac, ip, vlan, decoy, observed, observed);
+                        }
+                    }
+                    return hosts.size();
+                }
+            };
+        }
     }
 
     private HeartbeatEvent buildHeartbeat(

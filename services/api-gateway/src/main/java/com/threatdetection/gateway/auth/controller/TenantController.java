@@ -4,12 +4,14 @@ import com.threatdetection.gateway.auth.dto.CreateTenantRequest;
 import com.threatdetection.gateway.auth.dto.UpdateTenantRequest;
 import com.threatdetection.gateway.auth.entity.Tenant;
 import com.threatdetection.gateway.auth.repository.TenantRepository;
+import com.threatdetection.gateway.auth.service.GatewayIdentityService;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -45,6 +47,8 @@ public class TenantController {
 
     private final TenantRepository tenantRepository;
     private final JwtTokenProvider jwtTokenProvider;
+    private final GatewayIdentityService identities;
+    private final TransactionalOperator transaction;
 
     @GetMapping
     public Mono<ResponseEntity<List<Map<String, Object>>>> listTenants(ServerWebExchange exchange) {
@@ -173,7 +177,7 @@ public class TenantController {
             @RequestBody UpdateTenantRequest request,
             ServerWebExchange exchange) {
         return requireSuperAdmin(exchange)
-                .flatMap(ok -> tenantRepository.findById(id)
+                .flatMap(ok -> identities.withTenantWrite(id, () -> transaction.transactional(tenantRepository.lockById(id)
                         .flatMap(existing -> {
                             if (request.getName() != null && request.getName().isBlank()) {
                                 return Mono.just(ResponseEntity.badRequest()
@@ -205,7 +209,7 @@ public class TenantController {
                                         return ResponseEntity.ok(toMap(saved));
                                     });
                         })
-                        .defaultIfEmpty(ResponseEntity.notFound().build()))
+                        .defaultIfEmpty(ResponseEntity.notFound().build()))))
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
     }
@@ -215,12 +219,12 @@ public class TenantController {
             @PathVariable Long id,
             ServerWebExchange exchange) {
         return requireSuperAdmin(exchange)
-                .flatMap(ok -> tenantRepository.findById(id)
+                .flatMap(ok -> identities.withTenantWrite(id, () -> transaction.transactional(tenantRepository.lockById(id)
                         .flatMap(existing -> tenantRepository.delete(existing)
                                 .then(Mono.just(ResponseEntity.ok(
                                         Map.<String, Object>of("status", "deleted",
                                                 "tenantId", existing.getTenantId())))))
-                        .defaultIfEmpty(ResponseEntity.notFound().build()))
+                        .defaultIfEmpty(ResponseEntity.notFound().build()))))
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
     }

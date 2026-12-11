@@ -35,6 +35,7 @@ import org.apache.flink.util.Collector;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -147,7 +148,7 @@ public class StreamProcessingJob {
                 .setBootstrapServers(bootstrapServers)
                 .setTopics(inputTopic)
                 .setGroupId("threat-detection-stream")
-        .setStartingOffsets(OffsetsInitializer.earliest())
+        .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
         .setProperty("partition.discovery.interval.ms", "10000")
                 .setValueOnlyDeserializer(new SimpleStringSchema())
                 .build();
@@ -156,7 +157,7 @@ public class StreamProcessingJob {
                 .setBootstrapServers(bootstrapServers)
         .setTopics(statusTopic)
                 .setGroupId("threat-detection-stream")
-        .setStartingOffsets(OffsetsInitializer.earliest())
+        .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
         .setProperty("partition.discovery.interval.ms", "10000")
                 .setValueOnlyDeserializer(new SimpleStringSchema())
                 .build();

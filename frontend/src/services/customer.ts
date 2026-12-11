@@ -24,10 +24,10 @@ class CustomerService {
     size?: number;
     sort?: string;
     tenantId?: number;
-  }): Promise<PaginatedResponse<Customer>> {
+  }, signal?: AbortSignal): Promise<PaginatedResponse<Customer>> {
     const response = await apiClient.get<PaginatedResponse<Customer>>(
       '/api/v1/customers',
-      { params, maxRetries: 1 }
+      { params, signal, timeout: 5_500 }
     );
     return response.data;
   }
@@ -134,9 +134,10 @@ class CustomerService {
   // ---- 设备管理 ----
 
   /** 获取客户设备列表 */
-  async getDevices(customerId: string): Promise<Device[]> {
+  async getDevices(customerId: string, signal?: AbortSignal): Promise<Device[]> {
     const response = await apiClient.get(
-      `/api/v1/customers/${customerId}/devices`
+      `/api/v1/customers/${customerId}/devices`,
+      { signal, timeout: 4_500, maxRetries: 0, suppressGlobalError: true }
     );
     const data = response.data;
     return Array.isArray(data) ? data : (data?.content ?? []);
@@ -145,11 +146,13 @@ class CustomerService {
   /** 获取设备详情 */
   async getDevice(
     customerId: string,
-    devSerial: string
+    devSerial: string,
+    signal?: AbortSignal,
   ): Promise<Device> {
     const response = await apiClient.get<Device>(
       `/api/v1/customers/${customerId}/devices/${devSerial}`,
       {
+        signal,
         suppressGlobalError: true,
         maxRetries: 1,
       },
@@ -163,11 +166,13 @@ class CustomerService {
     devSerial: string,
     page = 0,
     size = 20,
+    signal?: AbortSignal,
   ): Promise<PaginatedResponse<DeviceAttackEvent>> {
     const response = await apiClient.get<PaginatedResponse<DeviceAttackEvent>>(
       `/api/v1/customers/${customerId}/devices/${devSerial}/events`,
       {
         params: { page, size },
+        signal,
         suppressGlobalError: true,
         maxRetries: 1,
       },
@@ -223,9 +228,10 @@ class CustomerService {
   }
 
   /** 获取设备配额 */
-  async getDeviceQuota(customerId: string): Promise<DeviceQuota> {
+  async getDeviceQuota(customerId: string, signal?: AbortSignal): Promise<DeviceQuota> {
     const response = await apiClient.get(
-      `/api/v1/customers/${customerId}/devices/quota`
+      `/api/v1/customers/${customerId}/devices/quota`,
+      { signal, timeout: 3_500, maxRetries: 0, suppressGlobalError: true }
     );
     const raw = response.data as Record<string, unknown>;
     // Backend returns availableDevices (after snake→camel transform); frontend type uses remainingQuota

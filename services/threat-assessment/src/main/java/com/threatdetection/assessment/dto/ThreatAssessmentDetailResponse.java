@@ -1,5 +1,6 @@
 package com.threatdetection.assessment.dto;
 
+import com.threatdetection.assessment.service.MitreEvidence;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -104,4 +105,5 @@ public class ThreatAssessmentDetailResponse {
      * 评分计算分解 (开发者模式)
      */
     private ScoreBreakdown scoreBreakdown;
+    private List<MitreEvidence.Technique> mitre;
 }

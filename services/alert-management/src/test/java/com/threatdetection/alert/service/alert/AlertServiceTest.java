@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +30,29 @@ class AlertServiceTest {
         ReflectionTestUtils.setField(alertService, "alertRepository", alertRepository);
         ReflectionTestUtils.setField(alertService, "deduplicationService", mock(DeduplicationService.class));
         when(alertRepository.save(any(Alert.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @Test
+    void analyticsPreservesFieldsAndEmptyResolutionTime() {
+        var totals = mock(AlertRepository.AnalyticsTotals.class);
+        when(totals.getTotal()).thenReturn(7L);
+        when(totals.getUnresolved()).thenReturn(3L);
+        when(totals.getEscalated()).thenReturn(1L);
+        when(totals.getAverageResolutionTime()).thenReturn(null);
+        when(alertRepository.summarizeAnalytics()).thenReturn(totals);
+        when(alertRepository.countAlertsByStatus()).thenReturn(List.of(
+                new Object[]{AlertStatus.NEW, 3L}, new Object[]{AlertStatus.RESOLVED, 4L}));
+        when(alertRepository.countAlertsBySeverity())
+                .thenReturn(List.<Object[]>of(new Object[]{AlertSeverity.HIGH, 7L}));
+
+        AlertStatistics stats = alertService.getAlertStatistics();
+        assertEquals(7L, stats.getTotalAlerts());
+        assertEquals(3, stats.getUnresolvedAlerts());
+        assertEquals(4L, stats.getResolvedAlerts());
+        assertEquals(1L, stats.getEscalatedAlerts());
+        assertNull(stats.getAverageResolutionTime());
+        assertEquals(Map.of(AlertStatus.NEW, 3L, AlertStatus.RESOLVED, 4L), stats.getByStatus());
+        assertEquals(Map.of(AlertSeverity.HIGH, 7L), stats.getBySeverity());
     }
 
     @Test

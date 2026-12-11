@@ -41,12 +41,14 @@ class CustomerServiceTest {
 
     @Mock
     private PasswordEncoder passwordEncoder;
+    @Mock
+    private CustomerAuthorizationInvalidator authorization;
 
     private CustomerService customerService;
 
     @BeforeEach
     void setUp() {
-        customerService = new CustomerService(customerRepository, jdbcTemplate, passwordEncoder);
+        customerService = new CustomerService(customerRepository, jdbcTemplate, passwordEncoder, authorization);
     }
 
     @Test

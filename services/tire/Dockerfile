@@ -14,6 +14,14 @@ RUN if [ "$USE_CHINA_MIRROR" = "true" ]; then \
       pip install --no-cache-dir -r requirements.txt; \
     fi
 
+COPY requirements-reports.txt .
+RUN if [ "$USE_CHINA_MIRROR" = "true" ]; then \
+      pip install --retries 2 --timeout 15 --no-cache-dir -r requirements-reports.txt \
+        -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com; \
+    else \
+      pip install --retries 2 --timeout 15 --no-cache-dir -r requirements-reports.txt; \
+    fi
+
 # Copy application source
 COPY app/         ./app/
 COPY adapters/    ./adapters/
@@ -32,6 +40,8 @@ COPY reporters/   ./reporters/
 COPY rules/       ./rules/
 COPY storage/     ./storage/
 COPY templates/   ./templates/
+
+RUN test -s /app/reporters/fonts/tds-report-sans.ttf && test -s /app/reporters/fonts/OFL.txt
 
 # Create non-root user and data directories
 RUN groupadd -r tire && useradd -r -g tire tire \

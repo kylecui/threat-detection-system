@@ -2,13 +2,8 @@ import { useState, type ReactNode } from "react";
 import { Alert, Button, Collapse, Input, Modal, Space, Table } from "antd";
 import PermissionGate from "./PermissionGate";
 import type { AppRole } from "@/contexts/AuthContext";
-import { createUuidV4 } from "@/services/deviceControl";
+import { controlWriters, createUuidV4 } from "@/services/deviceControl";
 
-export const controlWriters: AppRole[] = [
-  "SUPER_ADMIN",
-  "TENANT_ADMIN",
-  "CUSTOMER_ADMIN",
-];
 const controlRepairers: AppRole[] = ["SUPER_ADMIN", "TENANT_ADMIN"];
 
 const actions = {

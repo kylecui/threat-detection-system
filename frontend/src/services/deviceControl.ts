@@ -1,4 +1,11 @@
 import api from "./api";
+import type { AppRole } from "@/contexts/AuthContext";
+
+export const controlWriters: AppRole[] = [
+  "SUPER_ADMIN",
+  "TENANT_ADMIN",
+  "CUSTOMER_ADMIN",
+];
 
 export function createUuidV4(): string {
   const crypto = globalThis.crypto;
@@ -157,12 +164,13 @@ export const deviceControl = {
     action: string,
     params: Record<string, unknown>,
     idempotencyKey: string,
+    signal?: AbortSignal,
   ) =>
     (
       await api.post<ControlRecord>(`${path(customer, serial)}/requests`, {
         action,
         params,
         idempotencyKey,
-      })
+      }, signal ? { signal, suppressGlobalError: true } : undefined)
     ).data,
 };

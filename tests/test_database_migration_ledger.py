@@ -43,6 +43,14 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
             "47-overview-query-performance.sql",
             "48-threat-intel-feed-contract.sql",
             "49-notification-runtime-reliability.sql",
+            "50-emqx-device-authentication.sql",
+            "51-monthly-event-partitions.sql",
+            "52-overview-rollups.sql",
+            "53-sentinel-host-investigation.sql",
+            "54-security-reports.sql",
+            "55-overview-concurrent-writes.sql",
+            "56-report-alert-json-parallel-safety.sql",
+            "57-device-telemetry-indexes.sql",
         ):
             sql = (ROOT / "docker" / name).read_text(encoding="utf-8")
             self.assertIn("INSERT INTO tds_schema_migrations", sql, name)
@@ -60,6 +68,35 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
         self.assertIn("ADD COLUMN IF NOT EXISTS customer_id", migration)
         self.assertIn("ADD COLUMN IF NOT EXISTS next_retry_at", migration)
         self.assertIn("idx_notifications_retry_due", migration)
+
+    def test_emqx_authentication_is_part_of_fresh_install_and_upgrade(self) -> None:
+        compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        name = "50-emqx-device-authentication.sql"
+        migration = (ROOT / "docker" / name).read_text(encoding="utf-8")
+
+        self.assertIn(f"./{name}:/docker-entrypoint-initdb.d/{name}", compose)
+        self.assertIn(name, installer)
+        self.assertIn("SECURITY DEFINER", migration)
+        self.assertIn("SET search_path = pg_catalog, pg_temp", migration)
+        self.assertIn("FROM PUBLIC, tds_emqx", migration)
+        self.assertIn("mapping.unbind_time IS NULL", migration)
+
+    def test_emqx_credential_bootstrap_is_separate_from_the_schema_ledger(self) -> None:
+        compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        bootstrap = (ROOT / "docker/emqx-ingestion-bootstrap.sql").read_text(encoding="utf-8")
+
+        self.assertNotIn("/docker-entrypoint-initdb.d/emqx-ingestion-bootstrap.sql", compose)
+        self.assertIn("./emqx-ingestion-bootstrap.sql:/run/tds-emqx-bootstrap.sql:ro", compose)
+        self.assertIn("-f /run/tds-emqx-bootstrap.sql", installer)
+        self.assertLess(
+            installer.index("\napply_database_upgrades\n"),
+            installer.index("\nseed_emqx_ingestion_credentials\n"),
+        )
+        self.assertIn(r"\getenv emqx_db_password EMQX_POSTGRES_PASSWORD", bootstrap)
+        self.assertIn(r"\getenv ingestion_password MQTT_INGESTION_PASSWORD", bootstrap)
+        self.assertNotIn("INSERT INTO tds_schema_migrations", bootstrap)
 
 
 if __name__ == "__main__":

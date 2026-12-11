@@ -130,7 +130,7 @@ public class AttackPhaseClassifier {
     /**
      * 基于攻击次数的降级分类
      */
-    private AttackPhaseClassification classifyByAttackCount(int attackCount) {
+    static AttackPhaseClassification classifyByAttackCount(int attackCount) {
         String phase;
         double confidence;
 

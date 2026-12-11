@@ -255,6 +255,11 @@ WHERE indexname IN (
                         "47-overview-query-performance.sql",
                         "48-threat-intel-feed-contract.sql",
                         "49-notification-runtime-reliability.sql",
+                        "50-emqx-device-authentication.sql",
+                        "51-monthly-event-partitions.sql",
+                        "52-overview-rollups.sql",
+                        "53-sentinel-host-investigation.sql",
+                        "54-security-reports.sql",
                     ],
                 )
 
@@ -272,6 +277,48 @@ WHERE indexname IN (
                     text=True,
                 ).strip()
                 self.assertEqual(business_rows, "0:0:0:0:0:0")
+
+                psql_stdin = [
+                    "docker",
+                    "exec",
+                    "-i",
+                    container_id,
+                    "psql",
+                    "-X",
+                    "-qAt",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-U",
+                    values["POSTGRES_USER"],
+                    "-d",
+                    values["POSTGRES_DB"],
+                ]
+                migration = (release / "docker/50-emqx-device-authentication.sql").read_text(
+                    encoding="utf-8"
+                )
+                subprocess.run(psql_stdin, input=migration, text=True, check=True, capture_output=True)
+                bootstrap = (release / "docker/emqx-ingestion-bootstrap.sql").read_text(
+                    encoding="utf-8"
+                )
+                for _ in range(2):
+                    subprocess.run(
+                        psql_stdin, input=bootstrap, text=True, check=True, capture_output=True
+                    )
+                lookup = r"""
+\getenv password MQTT_INGESTION_PASSWORD
+SELECT count(*) FROM tds_schema_migrations
+WHERE migration_name = '50-emqx-device-authentication.sql';
+SELECT has_table_privilege('tds_emqx', 'public.mqtt_ingestion_credentials', 'SELECT');
+SET ROLE tds_emqx;
+SELECT public.crypt(:'password', password_hash) = password_hash
+FROM public.mqtt_ingestion_password('tds-ingestion', 'data-ingestion-mqtt');
+SELECT count(*) FROM public.mqtt_ingestion_password('tds-ingestion', 'stolen-client-id');
+SELECT count(*) FROM public.mqtt_ingestion_password('unprovisioned-device', 'unprovisioned-device');
+"""
+                auth = subprocess.run(
+                    psql_stdin, input=lookup, text=True, check=True, capture_output=True
+                )
+                self.assertEqual(auth.stdout.splitlines(), ["1", "f", "t", "0", "0"])
             finally:
                 if container_id:
                     subprocess.run(

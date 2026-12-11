@@ -37,6 +37,7 @@ from admin.routes import router as admin_router
 from admin.database import admin_db
 from admin.auth import get_current_user, login_redirect
 from app import api_helpers
+from app.security_reports import router as security_reports_router
 from app.runtime_llm_config import runtime_llm_config
 from storage.result_store import get_result_store
 
@@ -130,6 +131,7 @@ app.add_middleware(SessionMiddleware, secret_key=settings.session_secret_key)
 
 # Admin portal routes
 app.include_router(admin_router)
+app.include_router(security_reports_router)
 
 service = ThreatIntelService()
 json_reporter = JSONReporter()

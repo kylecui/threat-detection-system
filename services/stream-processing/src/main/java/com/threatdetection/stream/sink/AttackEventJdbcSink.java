@@ -118,8 +118,8 @@ public class AttackEventJdbcSink {
      */
     public static SinkFunction<AttackEvent> createSinkWithEnvConfig() {
         String jdbcUrl = System.getenv().getOrDefault(
-            "DB_URL", 
-            "jdbc:postgresql://postgres:5432/threat_detection");
+            "ATTACK_DB_URL",
+            System.getenv().getOrDefault("DB_URL", "jdbc:postgresql://postgres:5432/threat_detection"));
         String jdbcUser = System.getenv().getOrDefault(
             "DB_USER", 
             "threat_user");

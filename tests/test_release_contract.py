@@ -89,6 +89,12 @@ class ReleaseArchiveContractTest(unittest.TestCase):
                 self.assertEqual(expected, hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative)
             self.assertIn("docker/docker-compose.control.yml", manifest_paths)
             self.assertIn("scripts/compose-runtime.sh", manifest_paths)
+            self.assertIn("docker/53-sentinel-host-investigation.sql", manifest_paths)
+            self.assertIn("docker/54-security-reports.sql", manifest_paths)
+            self.assertNotIn("scripts/wo08_site_load.py", manifest_paths)
+            self.assertIn("services/tire/reporters/fonts/tds-report-sans.ttf", manifest_paths)
+            self.assertIn("services/tire/reporters/fonts/OFL.txt", manifest_paths)
+            self.assertIn("services/threat-assessment/src/main/resources/oui-prefixes.tsv", manifest_paths)
 
             for relative in (
                 "install.sh",
@@ -378,8 +384,9 @@ class ReleaseContractTest(unittest.TestCase):
         template = (ROOT / ".env.example").read_text(encoding="utf-8")
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
 
-        self.assertIn('${EMQX_WS_HOST_PORT:-18084}:8083', compose)
-        self.assertEqual(compose.count('"8083:8083"'), 1)
+        self.assertIn('127.0.0.1:${EMQX_WS_HOST_PORT:-18084}:8083', compose)
+        for port in (5432, 6379, 9092, 9101, 2181, 18083, 8080, 8081, 8083, 8085, 8086, 8899, 9600):
+            self.assertNotIn(f'"{port}:{port}"', compose)
         self.assertIn("EMQX_WS_HOST_PORT=18084", template)
         self.assertIn("validate_compose_ports()", installer)
         self.assertIn("Docker Compose contains duplicate published host ports", installer)
@@ -388,6 +395,16 @@ class ReleaseContractTest(unittest.TestCase):
         execution = installer.rsplit("\nvalidate_target\n", 1)[1]
         self.assertLess(execution.index("validate_compose_ports"), execution.index("prefetch_container_images"))
         self.assertLess(execution.index("validate_compose_ports"), execution.index("prepare_rollback"))
+        self.assertLess(execution.index("validate_ingress_tls.py"), execution.index("prepare_rollback"))
+        self.assertLess(execution.index("apply_database_upgrades"), execution.index("seed_emqx_ingestion_credentials"))
+        self.assertLess(execution.index("seed_emqx_ingestion_credentials"), execution.index('systemctl start "$UNIT_NAME"'))
+
+    def test_ingestion_health_check_uses_internal_port(self) -> None:
+        diagnostics = (ROOT / "scripts/tdsdiag.sh").read_text(encoding="utf-8")
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        runtime = shell_function(installer, "verify_runtime")
+        self.assertIn('exec -T data-ingestion', runtime)
+        self.assertIn('compose exec -T data-ingestion curl', diagnostics)
 
     def test_failure_diagnostics_include_container_logs_and_ports(self) -> None:
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -543,18 +560,18 @@ class ReleaseContractTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("Promise.allSettled([", page)
-        self.assertIn("customerService.getDevice(customerId, device.devSerial)", page)
+        self.assertIn("customerService.getDevice(customerId, device.devSerial, signal)", page)
         self.assertRegex(
             page,
-            r"customerService\.getDeviceEvents\(\s*customerId,\s*device\.devSerial",
+            r"customerService\.getDeviceEvents\(\s*customerId,\s*device\.devSerial,\s*page - 1,\s*20,\s*signal",
         )
         self.assertIn("reconcileDeviceTelemetry(refreshedDevice, events)", page)
         self.assertRegex(page, r"pipelineState\s*=\s*[\"']RECEIVING[\"']")
         self.assertIn("setCurrentDevice(refreshedDevice)", page)
         self.assertRegex(page, r"setDevices\(\(previous\)\s*=>\s*previous\.map")
         self.assertIn("}, 15_000);", page)
-        self.assertIn("deviceFlowRequestId.current += 1", page)
-        self.assertIn("const deviceListRequestId = useRef(0)", page)
+        self.assertIn("cancelDeviceFlow();", page)
+        self.assertIn("cancelDeviceList();", page)
         self.assertIn("loadDevices(currentCustomer.customerId, true)", page)
         self.assertIn("if (!silent) setDevicesLoading(true)", page)
         self.assertIn("onClose={closeDeviceDrawer}", page)
@@ -565,7 +582,14 @@ class ReleaseContractTest(unittest.TestCase):
         repository = (ROOT / "services/threat-assessment/src/main/java/com/threatdetection/assessment/repository/ThreatAssessmentRepository.java").read_text(encoding="utf-8")
         styles = (ROOT / "frontend/src/index.css").read_text(encoding="utf-8")
         package = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-        self.assertIn("import PortDistributionChart", overview)
+        rollups = (ROOT / "docker/52-overview-rollups.sql").read_text(encoding="utf-8")
+        self.assertRegex(
+            overview,
+            r"const PortDistributionChart\s*=\s*lazy\(.*@/components/ui/PortDistributionChart",
+        )
+        self.assertIn("<PortDistributionChart", overview)
+        self.assertIn("FROM attack_events", rollups)
+        self.assertIn("tds_port_metric(response_port,raw_log_data)", rollups)
         self.assertNotIn("AreaChart", overview)
         self.assertIn("<ResponsiveContainer", chart)
         self.assertIn('layout="vertical"', chart)
@@ -710,6 +734,20 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertNotIn("EMQX_HOST:", emqx)
         self.assertNotIn("EMQX_NODE__NAME:", emqx)
         self.assertIn('test: ["CMD", "emqx", "ctl", "status"]', emqx)
+
+    def test_emqx_publisher_limits_and_collector_zone_use_separate_listeners(self) -> None:
+        compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")
+        emqx = compose.split("\n  emqx:\n", 1)[1].split("\n  kafka:\n", 1)[0]
+        published_ports = emqx.split("    ports:\n", 1)[1].split("    expose:", 1)[0]
+        collector = compose.split("\n  data-ingestion:\n", 1)[1].split("\n  stream-processing:\n", 1)[0]
+        for protocol in ("TCP", "SSL", "WS", "WSS"):
+            self.assertIn(f"EMQX_LISTENERS__{protocol}__DEFAULT__LIMITER:", emqx)
+        self.assertNotIn("COLLECTOR_PORT", published_ports)
+        self.assertNotIn("EMQX_LISTENERS__TCP__COLLECTOR__LIMITER", emqx)
+        self.assertIn("EMQX_LISTENERS__TCP__COLLECTOR__ZONE: collector", emqx)
+        self.assertIn("EMQX_LISTENERS__TCP__COLLECTOR__AUTHENTICATION__1__BACKEND: postgresql", emqx)
+        self.assertIn("MQTT_BROKER_URL: tcp://emqx:${EMQX_COLLECTOR_PORT:-1884}", collector)
+        self.assertIn("MQTT_PASSWORD: ${MQTT_INGESTION_PASSWORD:-}", collector)
 
 
 if __name__ == "__main__":

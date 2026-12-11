@@ -8,7 +8,7 @@ import { waitForAppReady, waitForOverviewReady } from "./helpers/ready";
  * INTERACTION-008: Overview renders the trend from the real backend DTO
  * (`timestamp`/`count`) only — the fixtures no longer carry `time`/`value`.
  *
- * INTERACTION-010: every assertion is synchronised on the snapshot *response*
+ * INTERACTION-010: rendering assertions are synchronised on the snapshot *response*
  * (path + `hours` + 2xx), never on the request merely being observed. The
  * listener is always created before the navigation/click that triggers it.
  * Only the rendering waits below get a local timeout; the global expect
@@ -101,6 +101,46 @@ test.describe("overview trend contract", () => {
       await expectChart(page);
     }
     expect(errors).toEqual([]);
+  });
+
+  test("cancels the initial snapshot when the range changes during loading", async ({ page }) => {
+    await setAuthState(page, "SUPER_ADMIN", undefined, LANGUAGE);
+    let releaseInitial!: () => void;
+    let initialCancelled = false;
+    const initialResponse = new Promise<void>((resolve) => { releaseInitial = resolve; });
+    await page.route(SNAPSHOT_ROUTE, async (route) => {
+      if (new URL(route.request().url()).searchParams.get("hours") === "24") {
+        await initialResponse;
+        if (initialCancelled) return;
+      }
+      await route.fulfill({ json: F.OVERVIEW_SNAPSHOT });
+    });
+    const snapshots = trackSnapshots(page);
+    const initialRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith("/overview-snapshot") && url.searchParams.get("hours") === "24";
+    });
+    try {
+      await page.goto("/overview");
+      const initial = await initialRequest;
+      await expect(page.locator(".tds-overview--loading")).toBeVisible();
+      const item = page.locator(".tds-overview__range .ant-segmented-item", {
+        hasText: tr(LANGUAGE, "overview.range30d"),
+      });
+      const cancelled = page.waitForEvent("requestfailed", {
+        predicate: request => request === initial,
+        timeout: RESPONSE_TIMEOUT,
+      });
+      await item.click();
+      const [failed] = await Promise.all([cancelled, snapshots.waitFor("720")]);
+      initialCancelled = true;
+      expect(failed.failure()?.errorText).toContain("ERR_ABORTED");
+      await waitForOverviewReady(page);
+      releaseInitial();
+      await expect(item).toHaveClass(/ant-segmented-item-selected/);
+    } finally {
+      releaseInitial();
+    }
   });
 
   test("an all-zero trend is still drawn (count 0 is data, not missing)", async ({ page }) => {

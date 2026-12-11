@@ -36,9 +36,11 @@ test.describe('RBAC menu visibility and route access', () => {
 
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     await page.getByRole('button', { name: 'Switch workspace' }).click();
-    await expect(page.getByRole('menuitem').filter({ hasText: 'Platform health' })).toHaveCount(0);
     await expect(page.getByRole('menuitem').filter({ hasText: 'Organization' })).toHaveCount(0);
     await expect(page.getByRole('menuitem').filter({ hasText: 'Configuration' })).toBeVisible();
+    await page.getByRole('menuitem').filter({ hasText: 'Platform health' }).click();
+    await expect(page).toHaveURL(/\/operate\/device-control$/);
+    await expect(page.getByRole('menuitem').filter({ hasText: 'Pipeline Health' })).toHaveCount(0);
   });
 
   test('direct access to restricted route is blocked for CUSTOMER_USER', async ({ page }) => {

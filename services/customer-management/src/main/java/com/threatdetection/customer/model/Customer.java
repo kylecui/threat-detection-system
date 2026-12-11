@@ -8,6 +8,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
@@ -17,6 +18,7 @@ import java.time.Instant;
  * <p>表示系统中的客户/租户，每个客户拥有独立的数据隔离和配置
  */
 @Entity
+@DynamicUpdate
 @Table(name = "customers", indexes = {
     @Index(name = "idx_customer_id", columnList = "customer_id", unique = true),
     @Index(name = "idx_customer_email", columnList = "email"),

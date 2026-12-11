@@ -119,6 +119,8 @@ public class AlertController {
     @GetMapping
     @Operation(summary = "查询告警", description = "分页查询告警列表，支持多种过滤条件")
     public ResponseEntity<Page<Alert>> getAlerts(
+            @RequestHeader(name="X-Auth-Roles",defaultValue="") String roles,
+            @RequestHeader(name="X-Tenant-Id",required=false) Long tenant,
             @Parameter(description = "客户ID") @RequestParam(required = false) String customerId,
             @Parameter(description = "告警状态") @RequestParam(required = false) AlertStatus status,
             @Parameter(description = "告警严重程度") @RequestParam(required = false) AlertSeverity severity,
@@ -132,7 +134,12 @@ public class AlertController {
         // 映射Java字段名到数据库列名
         String dbSortBy = mapToDatabaseColumn(sortBy);
         Pageable pageable = PageRequest.of(page, size, Sort.by(sortDir, dbSortBy));
-        Page<Alert> alerts = alertService.findAlerts(customerId, status, severity, startTime, endTime, pageable);
+        boolean tenantScoped = List.of(roles.split(",")).contains("TENANT_ADMIN")
+                && !List.of(roles.split(",")).contains("SUPER_ADMIN");
+        if (tenantScoped && tenant == null) return ResponseEntity.status(403).build();
+        Page<Alert> alerts = tenantScoped
+                ? alertService.findAlertsForTenant(tenant,customerId,status,severity,startTime,endTime,pageable)
+                : alertService.findAlerts(customerId, status, severity, startTime, endTime, pageable);
 
         return ResponseEntity.ok(alerts);
     }
@@ -143,6 +150,8 @@ public class AlertController {
     @GetMapping("/grouped")
     @Operation(summary = "查询分组告警", description = "按攻击MAC分组查询告警")
     public ResponseEntity<Page<GroupedAlertResponse>> getGroupedAlerts(
+            @RequestHeader(name="X-Auth-Roles",defaultValue="") String roles,
+            @RequestHeader(name="X-Tenant-Id",required=false) Long tenant,
             @Parameter(description = "客户ID") @RequestParam(required = false) String customerId,
             @Parameter(description = "告警状态") @RequestParam(required = false) String status,
             @Parameter(description = "页码") @RequestParam(defaultValue = "0") @Min(0) int page,
@@ -151,7 +160,12 @@ public class AlertController {
         logger.info("Querying grouped alerts: customerId={}, status={}, page={}, size={}", customerId, status, page, size);
 
         try {
-            Page<GroupedAlertResponse> result = alertService.findGroupedAlerts(customerId, status, page, size);
+            boolean tenantScoped = List.of(roles.split(",")).contains("TENANT_ADMIN")
+                    && !List.of(roles.split(",")).contains("SUPER_ADMIN");
+            if (tenantScoped && tenant == null) return ResponseEntity.status(403).build();
+            Page<GroupedAlertResponse> result = tenantScoped
+                    ? alertService.findGroupedAlertsForTenant(tenant,customerId,status,page,size)
+                    : alertService.findGroupedAlerts(customerId, status, page, size);
             return ResponseEntity.ok(result);
         } catch (Exception e) {
             logger.error("Error querying grouped alerts", e);

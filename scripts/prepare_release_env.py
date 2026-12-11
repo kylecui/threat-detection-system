@@ -15,12 +15,15 @@ KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 AUTO_GENERATORS = {
     "POSTGRES_PASSWORD": lambda: secrets.token_hex(24),
+    "EMQX_POSTGRES_PASSWORD": lambda: secrets.token_hex(24),
+    "MQTT_INGESTION_PASSWORD": lambda: secrets.token_hex(24),
     "JWT_SECRET": lambda: secrets.token_hex(48),
     "TIRE_FERNET_KEY": lambda: base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"),
     "TIRE_SESSION_SECRET": lambda: secrets.token_hex(48),
     "CONFIG_ENCRYPTION_KEY": lambda: base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"),
     "TIRE_INTERNAL_SERVICE_TOKEN": lambda: secrets.token_hex(48),
     "ALERT_INTERNAL_SERVICE_TOKEN": lambda: secrets.token_hex(48),
+    "REPORT_RENDER_TOKEN": lambda: secrets.token_hex(48),
     "BUILD_DATE": lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
 REQUIRED = (
@@ -72,6 +75,11 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("RELEASE_VERSION contains unsupported characters")
     if not re.fullmatch(r"[A-Za-z0-9._-]{24,}", values["POSTGRES_PASSWORD"]):
         raise ValueError("POSTGRES_PASSWORD must be at least 24 URL-safe characters")
+    for key in ("EMQX_POSTGRES_PASSWORD", "MQTT_INGESTION_PASSWORD"):
+        if key in values and not re.fullmatch(r"[0-9a-fA-F]{32,64}", values[key]):
+            raise ValueError(f"{key} must contain 32–64 hexadecimal characters")
+    if values.get("INGRESS_TLS_ENABLED", "false").strip("\"'") not in {"true", "false"}:
+        raise ValueError("INGRESS_TLS_ENABLED must be true or false")
     if len(values["JWT_SECRET"]) < 64:
         raise ValueError("JWT_SECRET must contain at least 64 characters")
     try:
@@ -90,12 +98,29 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("TIRE_INTERNAL_SERVICE_TOKEN must contain at least 64 characters")
     if len(values["ALERT_INTERNAL_SERVICE_TOKEN"]) < 64:
         raise ValueError("ALERT_INTERNAL_SERVICE_TOKEN must contain at least 64 characters")
+    if "REPORT_RENDER_TOKEN" in values and len(values["REPORT_RENDER_TOKEN"]) < 64:
+        raise ValueError("REPORT_RENDER_TOKEN must contain at least 64 characters")
     try:
         emqx_ws_host_port = int(values["EMQX_WS_HOST_PORT"])
     except ValueError as exc:
         raise ValueError("EMQX_WS_HOST_PORT must be an integer") from exc
     if not 1 <= emqx_ws_host_port <= 65535:
         raise ValueError("EMQX_WS_HOST_PORT must be between 1 and 65535")
+    if "EMQX_PUBLISH_MESSAGES_RATE" in values and not re.fullmatch(r"[1-9][0-9]*/s", values["EMQX_PUBLISH_MESSAGES_RATE"]):
+        raise ValueError("EMQX_PUBLISH_MESSAGES_RATE must be a positive message count followed by /s")
+    if "EMQX_COLLECTOR_MAX_HEAP" in values and not re.fullmatch(r"[1-9][0-9]*MB", values["EMQX_COLLECTOR_MAX_HEAP"]):
+        raise ValueError("EMQX_COLLECTOR_MAX_HEAP must be a positive value in MB")
+    for key, minimum, maximum in (
+        ("EMQX_PUBLISH_BURST_TOKENS", 0, 65535),
+        ("EMQX_COLLECTOR_PORT", 1024, 65535),
+        ("EMQX_COLLECTOR_MAX_MAILBOX", 1, 2147483647),
+        ("EMQX_COLLECTOR_MAX_QUEUE", 1, 2147483647),
+        ("EMQX_COLLECTOR_MAX_INFLIGHT", 1, 65535),
+    ):
+        if key in values and (not re.fullmatch(r"0|[1-9][0-9]*", values[key]) or not minimum <= int(values[key]) <= maximum):
+            raise ValueError(f"{key} must be between {minimum} and {maximum}")
+    if values.get("EMQX_COLLECTOR_PORT") in {"1883", "8883", "8083", "8084", "18083"}:
+        raise ValueError("EMQX_COLLECTOR_PORT must be different from EMQX's default listener and dashboard ports")
 
 
 def main() -> int:

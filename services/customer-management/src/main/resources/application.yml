@@ -3,6 +3,10 @@
 spring:
   application:
     name: customer-management-service
+  data:
+    redis:
+      connect-timeout: ${GATEWAY_REDIS_OPERATION_TIMEOUT_MS:250}ms
+      timeout: ${GATEWAY_REDIS_OPERATION_TIMEOUT_MS:250}ms
   
   # Database Configuration
   datasource:
@@ -53,6 +57,7 @@ internal:
 # JZ V1 Syslog heartbeat semantics. The client default is one heartbeat every 1800 seconds.
 device:
   telemetry:
+    statement-timeout-ms: ${DEVICE_TELEMETRY_STATEMENT_TIMEOUT_MS:1800}
     expected-heartbeat-interval-seconds: ${DEVICE_EXPECTED_HEARTBEAT_INTERVAL_SECONDS:1800}
     heartbeat-delayed-after-seconds: ${DEVICE_HEARTBEAT_DELAYED_AFTER_SECONDS:2100}
     heartbeat-offline-after-seconds: ${DEVICE_HEARTBEAT_OFFLINE_AFTER_SECONDS:3900}

@@ -41,6 +41,7 @@ export const MOCK_ROUTES: MockRoute[] = [
   { name: "bootstrap status", path: "/api/v1/auth/bootstrap/status", shape: "object", body: () => ({ bootstrapRequired: false }) },
 
   // ---- threat assessment
+  { name: "host asset note", path: "/api/v1/assessment/hosts/notes", shape: "object", body: () => ({}) },
   { name: "overview snapshot", path: "/api/v1/assessment/overview-snapshot", shape: "object", body: () => F.OVERVIEW_SNAPSHOT },
   { name: "assessments", path: re("/api/v1/assessment/assessments(?:/tenant)?"), shape: "page", body: () => F.page([F.E2E_THREAT]) },
   { name: "grouped assessments", path: "/api/v1/assessment/grouped", shape: "page", body: () => F.page([F.GROUPED_THREAT]) },

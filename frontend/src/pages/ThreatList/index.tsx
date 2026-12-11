@@ -1,3 +1,6 @@
+import HostMacLink from '@/components/HostMacLink';
+import { readWithCache } from '@/services/readCache';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button,
@@ -256,58 +259,80 @@ const ThreatList = () => {
   // ─────────────────────────────────────────────────────────────
   // 数据加载
   // ─────────────────────────────────────────────────────────────
+  const { start: startDetail, cancel: cancelDetail } = useLatestRead();
+  const { start: startGrouped, cancel: cancelGrouped } = useLatestRead();
+
   const loadThreats = useCallback(async () => {
+    const signal = startDetail();
     if (!initialized || !effectiveCustomerId || viewMode !== "detail") {
       setThreats([]);
       setTotal(0);
       return;
     }
-    try {
-      setLoading(true);
-      const response = await threatService.getThreatList(queryFilter);
+    let displayed = false;
+    const apply = (response: Awaited<ReturnType<typeof threatService.getThreatList>>) => {
+      if (signal.aborted) return;
+      displayed = true;
       setThreats(response.content || []);
       setTotal(response.totalElements || 0);
-    } catch {
-      message.error(t("threatList.messageLoadFailed"));
-    } finally {
       setLoading(false);
+    };
+    try {
+      setLoading(true);
+      setThreats([]);
+      setTotal(0);
+      apply(await readWithCache('threat-list', queryFilter,
+        requestSignal => threatService.getThreatList(queryFilter, requestSignal), { onCached: apply, signal }));
+    } catch {
+      if (!displayed && !signal.aborted) message.error(t("threatList.messageLoadFailed"));
+    } finally {
+      if (!signal.aborted) setLoading(false);
     }
-  }, [effectiveCustomerId, initialized, queryFilter, t, viewMode]);
+  }, [effectiveCustomerId, initialized, queryFilter, startDetail, t, viewMode]);
 
   const fetchGroupedData = useCallback(
     async (p = 1, ps = DEFAULT_PAGE_SIZE) => {
+      const signal = startGrouped();
       if (!effectiveCustomerId || !initialized) {
         setGroupedData([]);
         setGroupedTotal(0);
         return;
       }
-      setGroupedLoading(true);
-      try {
-        const result = await threatService.getGroupedThreats({
-          customer_id: effectiveCustomerId,
-          page: p - 1,
-          size: ps,
-        });
+      let displayed = false;
+      const apply = (result: Awaited<ReturnType<typeof threatService.getGroupedThreats>>) => {
+        if (signal.aborted) return;
+        displayed = true;
         setGroupedData(result.content);
         setGroupedTotal(result.totalElements);
-      } catch {
-        message.error(t("threatList.messageLoadFailed"));
-      } finally {
         setGroupedLoading(false);
+      };
+      setGroupedLoading(true);
+      setGroupedData([]);
+      setGroupedTotal(0);
+      const filter = { customer_id: effectiveCustomerId, page: p - 1, size: ps };
+      try {
+        apply(await readWithCache('threat-grouped', filter,
+          requestSignal => threatService.getGroupedThreats(filter, requestSignal), { onCached: apply, signal }));
+      } catch {
+        if (!displayed && !signal.aborted) message.error(t("threatList.messageLoadFailed"));
+      } finally {
+        if (!signal.aborted) setGroupedLoading(false);
       }
     },
-    [effectiveCustomerId, initialized, t],
+    [effectiveCustomerId, initialized, startGrouped, t],
   );
 
   useEffect(() => {
-    loadThreats();
-  }, [loadThreats]);
+    void loadThreats();
+    return cancelDetail;
+  }, [loadThreats, cancelDetail]);
 
   useEffect(() => {
     if (viewMode === "grouped") {
       void fetchGroupedData();
     }
-  }, [viewMode, fetchGroupedData]);
+    return cancelGrouped;
+  }, [viewMode, fetchGroupedData, cancelGrouped]);
 
   // 筛选变更时回到第一页
   useEffect(() => {
@@ -555,7 +580,7 @@ const ThreatList = () => {
         key: "attackMac",
         width: 192,
         align: "center",
-        render: (mac: string) => <NetworkIdentifier value={mac} kind="mac" />,
+        render: (mac: string) => <HostMacLink mac={mac} />,
       },
       {
         title: t("threatList.attackIp"),
@@ -677,7 +702,7 @@ const ThreatList = () => {
         dataIndex: "attackMac",
         width: 192,
         align: "center",
-        render: (mac: string) => <NetworkIdentifier value={mac} kind="mac" />,
+        render: (mac: string) => <HostMacLink mac={mac} />,
       },
       {
         title: t("threatList.threatLevel"),

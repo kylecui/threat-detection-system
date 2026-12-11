@@ -1,6 +1,7 @@
 package com.threatdetection.gateway.auth.filter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -10,54 +11,54 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.threatdetection.gateway.auth.entity.AuthUser;
-import com.threatdetection.gateway.auth.repository.AuthUserRepository;
-import com.threatdetection.gateway.auth.service.AccountLifecycleService;
+import com.threatdetection.gateway.auth.service.GatewayIdentityService;
+import com.threatdetection.gateway.auth.service.GatewayIdentityService.Identity;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
+import com.threatdetection.gateway.filter.RateLimitFilter;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.MalformedJwtException;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 class JwtAuthenticationFilterTest {
 
     private JwtTokenProvider jwtTokenProvider;
-    private AuthUserRepository authUserRepository;
-    private AccountLifecycleService accountLifecycleService;
+    private GatewayIdentityService identities;
+    private RateLimitFilter rateLimit;
     private JwtAuthenticationFilter filter;
 
     @BeforeEach
     void setUp() {
         jwtTokenProvider = mock(JwtTokenProvider.class);
-        authUserRepository = mock(AuthUserRepository.class);
-        accountLifecycleService = mock(AccountLifecycleService.class);
-        filter = new JwtAuthenticationFilter(
-                jwtTokenProvider, authUserRepository, accountLifecycleService);
+        identities = mock(GatewayIdentityService.class);
+        rateLimit = mock(RateLimitFilter.class);
+        when(rateLimit.filter(any(), any(), any())).thenAnswer(call ->
+                call.getArgument(2, WebFilterChain.class).filter(call.getArgument(0)));
+        filter = new JwtAuthenticationFilter(jwtTokenProvider, identities, rateLimit);
     }
 
     @Test
     void successfulAuthenticatedResponseMustNotBeRewrittenAsUnauthorized() {
-        AuthUser user = activeUser();
-        Claims claims = claimsFor(user);
+        Identity user = activeUser();
+        Claims claims = baseClaims(user.userId(), user.username());
         MockServerWebExchange exchange = authenticatedExchange("/api/v1/customers?page=0&size=20");
         AtomicReference<ServerWebExchange> downstreamExchange = new AtomicReference<>();
 
         when(jwtTokenProvider.parseToken("valid-token")).thenReturn(claims);
-        when(authUserRepository.findById(user.getId())).thenReturn(Mono.just(user));
-        when(accountLifecycleService.isOperational(user)).thenReturn(Mono.just(true));
+        when(identities.find(user.userId())).thenReturn(Mono.just(user));
 
-        GatewayFilterChain chain = routedExchange -> {
+        WebFilterChain chain = routedExchange -> {
             downstreamExchange.set(routedExchange);
             routedExchange.getResponse().setStatusCode(HttpStatus.OK);
             DataBuffer body = routedExchange.getResponse().bufferFactory()
@@ -80,36 +81,35 @@ class JwtAuthenticationFilterTest {
     void missingAccountReturns401BeforeCallingDownstream() {
         Claims claims = baseClaims(1L, "deleted-admin");
         MockServerWebExchange exchange = authenticatedExchange("/api/v1/users");
-        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        WebFilterChain chain = mock(WebFilterChain.class);
 
         when(jwtTokenProvider.parseToken("valid-token")).thenReturn(claims);
-        when(authUserRepository.findById(1L)).thenReturn(Mono.empty());
+        when(identities.find(1L)).thenReturn(Mono.empty());
 
         StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(exchange.getResponse().getBodyAsString().block())
                 .contains("\"code\":\"UNAUTHORIZED\"")
-                .contains("Account no longer exists");
+                .contains("Account, customer or token scope is no longer active");
         verify(chain, never()).filter(org.mockito.ArgumentMatchers.any());
     }
 
     @Test
-    void inactiveAccountReturns401BeforeCallingDownstream() {
-        AuthUser user = activeUser();
-        Claims claims = claimsFor(user);
-        MockServerWebExchange exchange = authenticatedExchange("/api/v1/alerts");
-        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+    void staleSignedRoleCannotAuthorizeLocalEndpoint() {
+        Identity downgraded = new Identity(1L, "admin", null, null, List.of("CUSTOMER_USER"));
+        Claims claims = baseClaims(1L, "admin");
+        MockServerWebExchange exchange = authenticatedExchange("/api/v1/tenants");
+        WebFilterChain chain = mock(WebFilterChain.class);
 
         when(jwtTokenProvider.parseToken("valid-token")).thenReturn(claims);
-        when(authUserRepository.findById(user.getId())).thenReturn(Mono.just(user));
-        when(accountLifecycleService.isOperational(user)).thenReturn(Mono.just(false));
+        when(identities.find(1L)).thenReturn(Mono.just(downgraded));
 
         StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(exchange.getResponse().getBodyAsString().block())
-                .contains("Account or customer is no longer active");
+                .contains("Account, customer or token scope is no longer active");
         verify(chain, never()).filter(org.mockito.ArgumentMatchers.any());
     }
 
@@ -117,7 +117,7 @@ class JwtAuthenticationFilterTest {
     void missingBearerTokenReturnsStableUnauthorizedResponse() {
         MockServerWebExchange exchange = MockServerWebExchange.from(
                 MockServerHttpRequest.get("/api/v1/alerts").build());
-        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        WebFilterChain chain = mock(WebFilterChain.class);
 
         StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
 
@@ -130,7 +130,7 @@ class JwtAuthenticationFilterTest {
     @Test
     void expiredBearerTokenReturnsStableTokenExpiredResponse() {
         MockServerWebExchange exchange = authenticatedExchange("/api/v1/alerts");
-        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        WebFilterChain chain = mock(WebFilterChain.class);
         when(jwtTokenProvider.parseToken("valid-token"))
                 .thenThrow(mock(ExpiredJwtException.class));
 
@@ -145,7 +145,7 @@ class JwtAuthenticationFilterTest {
     @Test
     void malformedBearerTokenReturnsStableTokenInvalidResponse() {
         MockServerWebExchange exchange = authenticatedExchange("/api/v1/alerts");
-        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        WebFilterChain chain = mock(WebFilterChain.class);
         when(jwtTokenProvider.parseToken("valid-token"))
                 .thenThrow(new MalformedJwtException("bad token"));
 
@@ -163,16 +163,8 @@ class JwtAuthenticationFilterTest {
                 .build());
     }
 
-    private AuthUser activeUser() {
-        return AuthUser.builder()
-                .id(1L)
-                .username("admin")
-                .enabled(true)
-                .build();
-    }
-
-    private Claims claimsFor(AuthUser user) {
-        return baseClaims(user.getId(), user.getUsername());
+    private Identity activeUser() {
+        return new Identity(1L, "admin", null, null, List.of("SUPER_ADMIN"));
     }
 
     private Claims baseClaims(Long userId, String username) {

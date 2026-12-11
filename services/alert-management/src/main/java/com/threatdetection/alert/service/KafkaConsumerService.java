@@ -9,6 +9,7 @@ import com.threatdetection.alert.service.notification.NotificationService;
 import com.threatdetection.alert.service.notification.NotificationPolicyService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
@@ -51,6 +52,9 @@ public class KafkaConsumerService {
     private final CustomerNotificationConfigRepository customerNotificationConfigRepository;
     private final ObjectMapper objectMapper;
     private final NotificationPolicyService notificationPolicyService;
+
+    @Autowired(required = false)
+    private HostNoiseGate hostNoiseGate;
 
     /**
      * 告警中心只接收达到该级别的评估结果。流处理与威胁评估链路仍会保留
@@ -334,7 +338,10 @@ public class KafkaConsumerService {
 
             // INFO 等低于配置阈值的结果仍由评估链路保存，但不进入告警中心。
             // 必须在去重查询和对象序列化前完成过滤，避免无效数据库开销。
-            if (alertSeverity.getThreshold() < minimumIngestionSeverity.getThreshold()) {
+            Integer targetPort = getIntValue(event, "responsePort");
+            if (targetPort == null) targetPort = getIntValue(event, "targetPort");
+            if (alertSeverity.getThreshold() < minimumIngestionSeverity.getThreshold()
+                    || (hostNoiseGate != null && hostNoiseGate.matches(customerId, attackMac, attackIp, targetPort))) {
                 AlertProcessingResult result = new AlertProcessingResult();
                 result.isSuppressed = true;
                 result.severity = alertSeverity;

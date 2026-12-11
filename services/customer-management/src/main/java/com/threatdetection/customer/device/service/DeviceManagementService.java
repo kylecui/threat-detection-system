@@ -11,28 +11,32 @@ import com.threatdetection.customer.device.exception.DeviceNotFoundException;
 import com.threatdetection.customer.device.exception.DeviceQuotaExceededException;
 import com.threatdetection.customer.device.model.DeviceMapping;
 import com.threatdetection.customer.device.repository.DeviceMappingRepository;
+import com.threatdetection.customer.device.repository.DeviceTelemetryRepository;
+import com.threatdetection.customer.device.repository.DeviceTelemetryRepository.Snapshot;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.HashSet;
-import java.util.stream.Collectors;
+import java.util.concurrent.Semaphore;
 
 /**
  * 设备绑定管理服务
@@ -42,7 +46,9 @@ import java.util.stream.Collectors;
 @Slf4j
 public class DeviceManagementService {
 
+    private final Semaphore telemetryPermits = new Semaphore(2);
     private final DeviceMappingRepository deviceMappingRepository;
+    private final DeviceTelemetryRepository deviceTelemetryRepository;
     private final CustomerRepository customerRepository;
     private final CustomerService customerService;
     private final JdbcTemplate jdbcTemplate;
@@ -206,7 +212,6 @@ public class DeviceManagementService {
     /**
      * 获取客户的所有设备
      */
-    @Transactional(readOnly = true)
     public Page<DeviceMappingResponse> getCustomerDevices(String customerId, Boolean isActive, Pageable pageable) {
         log.debug("Getting devices for customer {}, isActive: {}", customerId, isActive);
 
@@ -225,14 +230,13 @@ public class DeviceManagementService {
                     customerId, pageable);
         }
 
-        Map<Long, DeviceTelemetrySnapshot> telemetry = loadTelemetry(devices.getContent());
+        Map<Long, Snapshot> telemetry = loadTelemetry(devices.getContent());
         return devices.map(mapping -> toResponse(mapping, telemetry.get(mapping.getId())));
     }
 
     /**
      * 获取设备详情
      */
-    @Transactional(readOnly = true)
     public DeviceMappingResponse getDevice(String customerId, String devSerial) {
         log.debug("Getting device {} for customer {}", devSerial, customerId);
 
@@ -244,9 +248,12 @@ public class DeviceManagementService {
             throw new DeviceNotFoundException(devSerial);
         }
 
-        DeviceTelemetrySnapshot telemetry = loadTelemetry(List.of(mapping)).get(mapping.getId());
+        Snapshot telemetry = loadTelemetry(List.of(mapping)).get(mapping.getId());
         return toResponse(mapping, telemetry);
     }
+
+    @org.springframework.beans.factory.annotation.Value("${device.event-page-count-limit:10000}")
+    private int deviceEventPageCountLimit = 10000;
 
     /**
      * Paginated raw events for one device. Binding is checked first so callers cannot use
@@ -260,11 +267,6 @@ public class DeviceManagementService {
         if (!mapping.getCustomerId().equals(customerId)) {
             throw new DeviceNotFoundException(devSerial);
         }
-
-        Long total = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM attack_events " +
-                "WHERE customer_id = ? AND UPPER(dev_serial) = UPPER(?)",
-                Long.class, customerId, devSerial);
 
         List<DeviceAttackEventResponse> content = jdbcTemplate.query(
                 "SELECT id, dev_serial, attack_mac, attack_ip, response_ip, response_port, " +
@@ -283,10 +285,24 @@ public class DeviceManagementService {
                         .build(),
                 customerId,
                 devSerial,
-                pageable.getPageSize(),
+                pageable.getPageSize() + 1,
                 pageable.getOffset());
 
-        return new PageImpl<>(content, pageable, total == null ? 0L : total);
+        int pageSize = pageable.getPageSize();
+        long offset = pageable.getOffset();
+        if (content.size() <= pageSize && (!content.isEmpty() || offset == 0L)) {
+            return new PageImpl<>(content, pageable, offset + content.size());
+        }
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM attack_events " +
+                        "WHERE customer_id = ? AND UPPER(dev_serial) = UPPER(?) LIMIT ?) bounded_events",
+                Long.class, customerId, devSerial, deviceEventPageCountLimit);
+        long total = count == null ? 0L : count;
+        if (content.size() > pageSize) {
+            total = Math.max(total, offset + content.size());
+            content = content.subList(0, pageSize);
+        }
+        return new PageImpl<>(content, pageable, total);
     }
 
     /**
@@ -532,52 +548,30 @@ public class DeviceManagementService {
         }
     }
 
-    private Map<Long, DeviceTelemetrySnapshot> loadTelemetry(List<DeviceMapping> mappings) {
-        if (mappings == null || mappings.isEmpty()) {
-            return Collections.emptyMap();
+    private Map<Long, Snapshot> loadTelemetry(List<DeviceMapping> mappings) {
+        // Optional enrichment never queues behind other telemetry reads.
+        if (mappings.isEmpty() || !telemetryPermits.tryAcquire()) {
+            return Map.of();
         }
-
-        String placeholders = mappings.stream().map(item -> "?").collect(Collectors.joining(","));
-        Object[] ids = mappings.stream().map(DeviceMapping::getId).toArray();
-        String sql = "SELECT dcm.id, hb.report_time AS last_heartbeat_at, hb.real_host_count, " +
-                "att.last_attack_at, att.last_ingested_at, COALESCE(att.attack_events_24h, 0) AS attack_events_24h, " +
-                "thr.last_threat_at " +
-                "FROM device_customer_mapping dcm " +
-                "LEFT JOIN LATERAL (" +
-                "  SELECT report_time, real_host_count FROM device_status_history " +
-                "  WHERE UPPER(dev_serial) = UPPER(dcm.dev_serial) " +
-                "  ORDER BY report_time DESC LIMIT 1" +
-                ") hb ON TRUE " +
-                "LEFT JOIN LATERAL (" +
-                "  SELECT MAX(event_timestamp) AS last_attack_at, MAX(received_at) AS last_ingested_at, " +
-                "         COUNT(*) FILTER (WHERE received_at >= NOW() - INTERVAL '24 hours') AS attack_events_24h " +
-                "  FROM attack_events ae WHERE ae.customer_id = dcm.customer_id " +
-                "    AND UPPER(ae.dev_serial) = UPPER(dcm.dev_serial)" +
-                ") att ON TRUE " +
-                "LEFT JOIN LATERAL (" +
-                "  SELECT MAX(ta.assessment_time) AS last_threat_at FROM threat_assessments ta " +
-                "  WHERE ta.customer_id = dcm.customer_id AND EXISTS (" +
-                "    SELECT 1 FROM attack_events ae2 WHERE ae2.customer_id = dcm.customer_id " +
-                "      AND UPPER(ae2.dev_serial) = UPPER(dcm.dev_serial) AND ae2.attack_mac = ta.attack_mac" +
-                "  )" +
-                ") thr ON TRUE WHERE dcm.id IN (" + placeholders + ")";
-
-        Map<Long, DeviceTelemetrySnapshot> result = new HashMap<>();
-        jdbcTemplate.query(sql, rs -> {
-            long id = rs.getLong("id");
-            result.put(id, new DeviceTelemetrySnapshot(
-                    toInstant(rs.getTimestamp("last_heartbeat_at")),
-                    (Integer) rs.getObject("real_host_count"),
-                    toInstant(rs.getTimestamp("last_attack_at")),
-                    toInstant(rs.getTimestamp("last_ingested_at")),
-                    rs.getLong("attack_events_24h"),
-                    toInstant(rs.getTimestamp("last_threat_at"))));
-        }, ids);
-        return result;
+        try {
+            return deviceTelemetryRepository.load(mappings.stream().map(DeviceMapping::getId).toList());
+        } catch (TransactionTimedOutException error) {
+            log.debug("Device telemetry transaction timed out");
+            return Map.of();
+        } catch (DataAccessException error) {
+            if (error instanceof QueryTimeoutException
+                    || error.getMostSpecificCause() instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
+                log.debug("Device telemetry exceeded its SQL budget");
+                return Map.of();
+            }
+            throw error;
+        } finally {
+            telemetryPermits.release();
+        }
     }
 
-    private DeviceMappingResponse toResponse(DeviceMapping mapping, DeviceTelemetrySnapshot telemetry) {
-        DeviceTelemetrySnapshot data = telemetry == null ? DeviceTelemetrySnapshot.empty() : telemetry;
+    private DeviceMappingResponse toResponse(DeviceMapping mapping, Snapshot telemetry) {
+        Snapshot data = telemetry == null ? Snapshot.empty() : telemetry;
         boolean active = Boolean.TRUE.equals(mapping.getIsActive());
         Instant now = Instant.now();
 
@@ -629,15 +623,4 @@ public class DeviceManagementService {
         return left.isAfter(right) ? left : right;
     }
 
-    private record DeviceTelemetrySnapshot(
-            Instant lastHeartbeatAt,
-            Integer realHostCount,
-            Instant lastAttackAt,
-            Instant lastIngestedAt,
-            long attackEvents24h,
-            Instant lastThreatAt) {
-        private static DeviceTelemetrySnapshot empty() {
-            return new DeviceTelemetrySnapshot(null, null, null, null, 0L, null);
-        }
-    }
 }

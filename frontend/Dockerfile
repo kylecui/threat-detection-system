@@ -6,14 +6,13 @@ FROM node:20-alpine AS deps
 WORKDIR /app
 
 # 复制依赖文件
-COPY package.json ./
+COPY package.json package-lock.json ./
 
 ARG USE_CHINA_MIRROR=false
 RUN if [ "$USE_CHINA_MIRROR" = "true" ]; then \
       npm config set registry https://registry.npmmirror.com; \
     fi && \
-    npm install --legacy-peer-deps && \
-    npm install terser --legacy-peer-deps
+    npm ci --legacy-peer-deps
 
 # ===========================
 # 阶段2: 开发环境
@@ -45,8 +44,10 @@ COPY . .
 
 # 设置生产环境变量
 ARG VITE_APP_VERSION=dev
+ARG VITE_ASSET_BASE_URL=/
 ENV NODE_ENV=production
 ENV VITE_APP_VERSION=${VITE_APP_VERSION}
+ENV VITE_ASSET_BASE_URL=${VITE_ASSET_BASE_URL}
 
 # 构建应用
 RUN npm run build
@@ -62,6 +63,7 @@ RUN apk add --no-cache curl
 # 复制Nginx配置
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY default.conf /etc/nginx/conf.d/default.conf
+COPY locations.conf /etc/nginx/tds-locations.conf
 
 # 复制构建产物
 COPY --from=builder /app/dist /usr/share/nginx/html

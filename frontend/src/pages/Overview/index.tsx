@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import HostMacLink from '@/components/HostMacLink';
+import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -6,13 +8,11 @@ import {
   Divider,
   Segmented,
   Space,
-  Table,
   Tag,
   Tooltip,
   message,
 } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { Line, Pie } from '@ant-design/charts';
 import { useTranslation } from 'react-i18next';
 import type {
   Statistics,
@@ -25,13 +25,21 @@ import { ThreatLevel } from '@/types';
 import threatService from '@/services/threat';
 import { useScope } from '@/contexts/ScopeContext';
 import EmptyState from '@/components/EmptyState';
-import PortDistributionChart, {
-  type PortDistributionDatum,
-} from '@/components/ui/PortDistributionChart';
+import type { PortDistributionDatum } from '@/components/ui/PortDistributionChart';
 import NetworkIdentifier from '@/components/NetworkIdentifier';
 import { formatDateTime } from '@/utils/formatDateTime';
 import { toTrendChartData } from './trend';
 import './overview.css';
+
+const OverviewThreatTable = lazy(() => import('./OverviewTables').then(
+  ({ OverviewThreatTable }) => ({ default: OverviewThreatTable }),
+));
+const OverviewAttackerTable = lazy(() => import('./OverviewTables').then(
+  ({ OverviewAttackerTable }) => ({ default: OverviewAttackerTable }),
+));
+const PortDistributionChart = lazy(() => import('@/components/ui/PortDistributionChart'));
+const Line = lazy(() => import('@ant-design/charts').then(({ Line }) => ({ default: Line })));
+const Pie = lazy(() => import('@ant-design/charts').then(({ Pie }) => ({ default: Pie })));
 
 const HOURS_MAP: Record<string, number> = {
   '24h': 24,
@@ -60,18 +68,22 @@ const Overview = () => {
   const [topAttackers, setTopAttackers] = useState<TopAttacker[]>([]);
   const [recentThreats, setRecentThreats] = useState<ThreatAssessment[]>([]);
   const [trendRange, setTrendRange] = useState<string>('24h');
-  const requestGeneration = useRef(0);
-  const hasLoaded = useRef(false);
+  const [chartsReady, setChartsReady] = useState(false);
+  const hasSummary = statistics !== null;
+  const { start: startRead, cancel: cancelRead } = useLatestRead();
+  const loadedScope = useRef<string>();
 
   const loadData = useCallback(async () => {
-    const generation = ++requestGeneration.current;
+    const signal = startRead();
+    let displayed = false;
     try {
-      const firstLoad = !hasLoaded.current;
-      if (firstLoad) setLoading(true);
-      else setRefreshing(true);
+      const scope = JSON.stringify([customerId, tenantId]);
+      const scopeChanged = loadedScope.current !== scope;
       const hours = HOURS_MAP[trendRange];
+      if (scopeChanged) setLoading(true);
+      else setRefreshing(true);
 
-      if (!customerId && !tenantId) {
+      if (scopeChanged || (!customerId && !tenantId)) {
         setGeneratedAt(undefined);
         setStatistics(null);
         setTrendData([]);
@@ -80,75 +92,91 @@ const Overview = () => {
         setTopAttackers([]);
         setRecentThreats([]);
         setLoadError(false);
-        return;
       }
+      if (!customerId && !tenantId) return;
 
-      const snapshot = await threatService.getOverviewSnapshot({
-        customerId,
-        tenantId,
-        hours,
-      });
-      if (generation !== requestGeneration.current) return;
-      hasLoaded.current = true;
-      const {
-        generatedAt: snapshotGeneratedAt,
-        statistics: stats,
-        trend,
-        portDistribution: ports,
-        nonPortProtocols: protocols,
-        topAttackers: attackers,
-        recentThreats: recent,
-      } = snapshot;
+      const apply = (snapshot: Awaited<ReturnType<typeof threatService.getOverviewSnapshot>>) => {
+        if (signal.aborted) return;
+        loadedScope.current = scope;
+        displayed = true;
+        setLoading(false);
+        const {
+          generatedAt: snapshotGeneratedAt,
+          statistics: stats,
+          trend,
+          portDistribution: ports,
+          nonPortProtocols: protocols,
+          topAttackers: attackers,
+          recentThreats: recent,
+        } = snapshot;
 
-      setGeneratedAt(snapshotGeneratedAt);
-      setStatistics(stats || null);
-      setRecentThreats(recent || []);
-      setLoadError(false);
+        setGeneratedAt(snapshotGeneratedAt);
+        setStatistics(stats || null);
+        setRecentThreats(recent || []);
+        setLoadError(false);
 
-      setTrendData(
-        toTrendChartData(trend, hours, t('overview.threatCount')),
-      );
+        setTrendData(
+          toTrendChartData(trend, hours, t('overview.threatCount')),
+        );
 
-      const formattedPorts = (ports || []).map((item) => {
-        const port = Number(item.port);
-        const validPort = Number.isInteger(port) && port >= 1 && port <= 65535;
-        const service = validPort && item.portName ? item.portName : undefined;
-        return {
-          port: validPort ? port : 0,
-          label: validPort
-            ? `${port}${service ? ` / ${service}` : ''}`
-            : t('overview.invalidPort'),
-          service,
-          count: Number(item.count || 0),
-          percentage: Number(item.percentage || 0),
-        };
-      });
-      setPortData(
-        formattedPorts
-          .sort((left, right) => right.count - left.count || left.port - right.port)
-          .slice(0, 15),
-      );
-      setNonPortProtocols(protocols || []);
-      setTopAttackers(attackers || []);
+        const formattedPorts = (ports || []).map((item) => {
+          const port = Number(item.port);
+          const validPort = Number.isInteger(port) && port >= 1 && port <= 65535;
+          const service = validPort && item.portName ? item.portName : undefined;
+          return {
+            port: validPort ? port : 0,
+            label: validPort
+              ? `${port}${service ? ` / ${service}` : ''}`
+              : t('overview.invalidPort'),
+            service,
+            count: Number(item.count || 0),
+            percentage: Number(item.percentage || 0),
+          };
+        });
+        setPortData(
+          formattedPorts
+            .sort((left, right) => right.count - left.count || left.port - right.port)
+            .slice(0, 15),
+        );
+        setNonPortProtocols(protocols || []);
+        setTopAttackers(attackers || []);
+      };
+      apply(await threatService.getOverviewSnapshot({ customerId, tenantId, hours }, apply, signal));
     } catch (error) {
-      if (generation !== requestGeneration.current) return;
+      if (signal.aborted || displayed) return;
       setLoadError(true);
       console.error('Failed to load overview data:', error);
       message.error(t('overview.messageLoadFailed'));
     } finally {
-      if (generation === requestGeneration.current) {
+      if (!signal.aborted) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [customerId, tenantId, trendRange, t]);
+  }, [customerId, tenantId, trendRange, startRead, t]);
 
   useEffect(() => {
     if (!initialized) return;
     loadData();
     const interval = setInterval(loadData, 30000);
-    return () => clearInterval(interval);
-  }, [initialized, loadData]);
+    return () => {
+      clearInterval(interval);
+      cancelRead();
+    };
+  }, [initialized, loadData, cancelRead]);
+
+  useEffect(() => {
+    if (!hasSummary || chartsReady) return;
+    // Give the summary a paint before mounting any lazy chart.
+    let chartFrame = 0;
+    const summaryFrame = requestAnimationFrame(() => {
+      chartFrame = requestAnimationFrame(() => setChartsReady(true));
+    });
+    return () => {
+      cancelAnimationFrame(summaryFrame);
+      cancelAnimationFrame(chartFrame);
+    };
+  }, [hasSummary, chartsReady]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -280,7 +308,7 @@ const Overview = () => {
       key: 'attackMac',
       width: 192,
       align: 'center' as const,
-      render: (mac: string) => <NetworkIdentifier value={mac} kind="mac" />,
+      render: (mac: string) => <HostMacLink mac={mac} />,
     },
     {
       title: t('overview.threatLevel'),
@@ -347,7 +375,7 @@ const Overview = () => {
       key: 'attackMac',
       width: 192,
       align: 'center' as const,
-      render: (mac: string) => <NetworkIdentifier value={mac} kind="mac" />,
+      render: (mac: string) => <HostMacLink mac={mac} />,
     },
     {
       title: t('overview.attackIp'),
@@ -397,6 +425,40 @@ const Overview = () => {
     },
   ];
 
+  const toolbar = (
+    <div className="tds-overview__toolbar">
+      <Segmented
+        className="tds-overview__range"
+        value={trendRange}
+        onChange={(value) => setTrendRange(value as string)}
+        aria-label={t('overview.threatTrend')}
+        options={[
+          { label: t('overview.range24h'), value: '24h' },
+          { label: t('overview.range7d'), value: '7d' },
+          { label: t('overview.range30d'), value: '30d' },
+        ]}
+      />
+      <div className="tds-overview__toolbar-actions">
+        {generatedAt ? (
+          <time dateTime={generatedAt} className="tds-overview__freshness">
+            {t('overview.lastUpdated', {
+              time: formatDateTime(generatedAt),
+            })}
+          </time>
+        ) : null}
+        <Button
+          loading={refreshing}
+          disabled={!initialized || (!customerId && !tenantId)}
+          aria-label={t('overview.refreshAria')}
+          icon={<ReloadOutlined />}
+          onClick={loadData}
+        >
+          {t('common.refresh')}
+        </Button>
+      </div>
+    </div>
+  );
+
   if (loading) {
     return (
       <div
@@ -404,10 +466,7 @@ const Overview = () => {
         aria-busy="true"
         aria-label={t('overview.loading')}
       >
-        <div className="tds-overview__toolbar">
-          <span className="tds-overview__skeleton tds-overview__skeleton--control" />
-          <span className="tds-overview__skeleton tds-overview__skeleton--button" />
-        </div>
+        {toolbar}
         <div className="tds-overview__posture-strip">
           {[1, 2, 3, 4].map((item) => (
             <div className="tds-overview__posture-item" key={item}>
@@ -426,36 +485,7 @@ const Overview = () => {
 
   return (
     <div className="tds-overview">
-      <div className="tds-overview__toolbar">
-        <Segmented
-          className="tds-overview__range"
-          value={trendRange}
-          onChange={(value) => setTrendRange(value as string)}
-          aria-label={t('overview.threatTrend')}
-          options={[
-            { label: t('overview.range24h'), value: '24h' },
-            { label: t('overview.range7d'), value: '7d' },
-            { label: t('overview.range30d'), value: '30d' },
-          ]}
-        />
-        <div className="tds-overview__toolbar-actions">
-          {generatedAt ? (
-            <time dateTime={generatedAt} className="tds-overview__freshness">
-              {t('overview.lastUpdated', {
-                time: formatDateTime(generatedAt),
-              })}
-            </time>
-          ) : null}
-          <Button
-            loading={refreshing}
-            aria-label={t('overview.refreshAria')}
-            icon={<ReloadOutlined />}
-            onClick={loadData}
-          >
-            {t('common.refresh')}
-          </Button>
-        </div>
-      </div>
+      {toolbar}
 
       {loadError ? (
         <div className="tds-overview__error" role="alert">
@@ -508,7 +538,9 @@ const Overview = () => {
           <div className="tds-overview__panel-body tds-overview__chart-body">
             {trendData.length > 0 ? (
               <div role="img" aria-label={t('overview.trendChartAria')}>
-                <Line {...trendConfig} height={240} />
+                {chartsReady ? (
+                  <Suspense fallback={<div style={{ height: 240 }} />}><Line {...trendConfig} height={240} /></Suspense>
+                ) : <div style={{ height: 240 }} />}
               </div>
             ) : (
               <EmptyState
@@ -536,7 +568,9 @@ const Overview = () => {
                   role="img"
                   aria-label={t('overview.levelChartAria')}
                 >
-                  <Pie {...levelPieConfig} height={190} />
+                  {chartsReady ? (
+                    <Suspense fallback={<div style={{ height: 190 }} />}><Pie {...levelPieConfig} height={190} /></Suspense>
+                  ) : <div style={{ height: 190 }} />}
                 </div>
                 <ul className="tds-overview__severity-list">
                   {levelDistData.map((item) => (
@@ -579,22 +613,24 @@ const Overview = () => {
           </Button>
         </header>
         <div className="tds-overview__desktop-table">
-          <Table
-            columns={recentColumns}
-            dataSource={recentThreats}
-            rowKey="id"
-            pagination={false}
-            size="small"
-            tableLayout="fixed"
-            scroll={{ x: 1048 }}
-          />
+          <Suspense fallback={<div style={{ minHeight: 120 }} />}>
+            <OverviewThreatTable
+              columns={recentColumns}
+              dataSource={recentThreats}
+              rowKey="id"
+              pagination={false}
+              size="small"
+              tableLayout="fixed"
+              scroll={{ x: 1048 }}
+            />
+          </Suspense>
         </div>
         <div className="tds-overview__mobile-list">
           {recentThreats.length > 0 ? (
             recentThreats.map((threat) => (
               <article className="tds-overview__mobile-row" key={threat.id}>
                 <div className="tds-overview__mobile-row-primary">
-                  <NetworkIdentifier value={threat.attackMac} kind="mac" />
+                  <HostMacLink mac={threat.attackMac} customer={threat.customerId} />
                   {getThreatLevelTag(threat.threatLevel)}
                 </div>
                 <time dateTime={threat.assessmentTime}>
@@ -641,21 +677,23 @@ const Overview = () => {
             </h2>
           </header>
           <div className="tds-overview__panel-body">
-            {portData.length > 0 ? (
-              <PortDistributionChart
-                data={portData}
-                labels={{
-                  port: t('overview.port'),
-                  service: t('overview.service'),
-                  attackCount: t('overview.attackCount'),
-                  percentage: t('overview.percentage'),
-                  unknownService: t('overview.unknownService'),
-                }}
-                ariaLabel={t('overview.portChartAria')}
-              />
-            ) : (
-              <EmptyState image="simple" />
+            {portData.length > 0 && !chartsReady && <div style={{ minHeight: 220 }} />}
+            {portData.length > 0 && chartsReady && (
+              <Suspense fallback={<div style={{ minHeight: 220 }} />}>
+                <PortDistributionChart
+                  data={portData}
+                  labels={{
+                    port: t('overview.port'),
+                    service: t('overview.service'),
+                    attackCount: t('overview.attackCount'),
+                    percentage: t('overview.percentage'),
+                    unknownService: t('overview.unknownService'),
+                  }}
+                  ariaLabel={t('overview.portChartAria')}
+                />
+              </Suspense>
             )}
+            {portData.length === 0 && <EmptyState image="simple" />}
             {nonPortProtocols.length > 0 ? (
               <>
                 <Divider className="tds-overview__protocol-divider" />
@@ -697,15 +735,17 @@ const Overview = () => {
             <h2 id="overview-attackers-title">{t('overview.topAttackers')}</h2>
           </header>
           <div className="tds-overview__desktop-table">
-            <Table
-              columns={attackerColumns}
-              dataSource={topAttackers}
-              rowKey="attackMac"
-              pagination={false}
-              size="small"
-              tableLayout="fixed"
-              scroll={{ x: 792 }}
-            />
+            <Suspense fallback={<div style={{ minHeight: 120 }} />}>
+              <OverviewAttackerTable
+                columns={attackerColumns}
+                dataSource={topAttackers}
+                rowKey="attackMac"
+                pagination={false}
+                size="small"
+                tableLayout="fixed"
+                scroll={{ x: 792 }}
+              />
+            </Suspense>
           </div>
           <div className="tds-overview__mobile-list">
             {topAttackers.length > 0 ? (
@@ -716,7 +756,7 @@ const Overview = () => {
                 >
                   <div className="tds-overview__mobile-row-primary">
                     <span className="tds-overview__rank">#{index + 1}</span>
-                    <NetworkIdentifier value={attacker.attackMac} kind="mac" />
+                    <HostMacLink mac={attacker.attackMac} />
                     {getThreatLevelTag(attacker.maxThreatLevel)}
                   </div>
                   <NetworkIdentifier value={attacker.attackIp} kind="ip" />

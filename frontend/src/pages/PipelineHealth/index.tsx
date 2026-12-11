@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import { Alert, Button, Grid, Skeleton, Table } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
@@ -31,6 +32,7 @@ const PipelineHealth = () => {
   const [health, setHealth] = useState<PipelineHealthResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState('');
+  const { start: startHealth, cancel: cancelHealth } = useLatestRead();
 
   const serviceLabels: Record<string, string> = {
     'data-ingestion': t('pipelineHealth.service.dataIngestion'),
@@ -83,23 +85,28 @@ const PipelineHealth = () => {
   };
 
   const loadHealth = useCallback(async () => {
+    const signal = startHealth();
     try {
-      const result = await systemService.getHealth();
+      const result = await systemService.getHealth(signal);
+      if (signal.aborted) return;
       setHealth(result);
       setError(null);
       setLastRefresh(new Date().toLocaleTimeString('zh-CN'));
     } catch {
-      setError(t('pipelineHealth.errorCannotConnect'));
+      if (!signal.aborted) setError(t('pipelineHealth.errorCannotConnect'));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [t]);
+  }, [startHealth, t]);
 
   useEffect(() => {
     void loadHealth();
     const interval = window.setInterval(loadHealth, AUTO_REFRESH_MS);
-    return () => window.clearInterval(interval);
-  }, [loadHealth]);
+    return () => {
+      window.clearInterval(interval);
+      cancelHealth();
+    };
+  }, [cancelHealth, loadHealth]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

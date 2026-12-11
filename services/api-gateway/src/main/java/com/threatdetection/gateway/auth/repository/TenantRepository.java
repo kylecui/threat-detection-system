@@ -10,6 +10,8 @@ import reactor.core.publisher.Mono;
 public interface TenantRepository extends R2dbcRepository<Tenant, Long> {
 
     Mono<Tenant> findByTenantId(String tenantId);
+    @Query("SELECT * FROM tenants WHERE id = :id FOR UPDATE")
+    Mono<Tenant> lockById(@Param("id") Long id);
 
     Mono<Boolean> existsByTenantId(String tenantId);
 

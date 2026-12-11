@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { defineConfig, type UserConfig as ViteUserConfig } from 'vite';
+import { defineConfig, loadEnv, type UserConfig as ViteUserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -60,14 +60,7 @@ const config: TestableViteConfig = {
         drop_debugger: true,
       },
     },
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-          'antd-vendor': ['antd', '@ant-design/pro-components'],
-        },
-      },
-    },
+    manifest: true,
     chunkSizeWarningLimit: 1000,
   },
   
@@ -89,4 +82,7 @@ const config: TestableViteConfig = {
   },
 };
 
-export default defineConfig(config);
+export default defineConfig(({ mode }) => ({
+  ...config,
+  base: loadEnv(mode, __dirname).VITE_ASSET_BASE_URL || '/',
+}));

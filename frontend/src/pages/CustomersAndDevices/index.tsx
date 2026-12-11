@@ -1,3 +1,5 @@
+import { readWithCache } from '@/services/readCache';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import { useEffect, useState, useRef, useCallback } from "react";
 import {
   Tag,
@@ -224,26 +226,28 @@ const CustomersTab = () => {
   const deviceMutation = useSubmitGuard();
   const createMutation = useSubmitGuard();
   const createAdmin = Form.useWatch("createAdmin", createForm);
-  const deviceFlowRequestId = useRef(0);
-  const deviceListRequestId = useRef(0);
+  const { start: startDeviceFlow, cancel: cancelDeviceFlow } = useLatestRead();
+  const { start: startDeviceList, cancel: cancelDeviceList } = useLatestRead();
+  const { start: startCustomers } = useLatestRead();
 
   const loadDeviceFlow = useCallback(
     async (device: Device, page = 1, silent = false) => {
       if (!currentCustomer) return;
       const customerId = currentCustomer.customerId;
-      const requestId = ++deviceFlowRequestId.current;
+      const signal = startDeviceFlow();
       if (!silent) setDeviceEventsLoading(true);
       const [detailResult, eventsResult] = await Promise.allSettled([
-        customerService.getDevice(customerId, device.devSerial),
+        customerService.getDevice(customerId, device.devSerial, signal),
         customerService.getDeviceEvents(
           customerId,
           device.devSerial,
           page - 1,
           20,
+          signal,
         ),
       ]);
 
-      if (requestId !== deviceFlowRequestId.current) return;
+      if (signal.aborted) return;
 
       let refreshedDevice =
         detailResult.status === "fulfilled" ? detailResult.value : device;
@@ -268,7 +272,7 @@ const CustomersTab = () => {
       );
       setDeviceEventsLoading(false);
     },
-    [currentCustomer, t],
+    [currentCustomer, startDeviceFlow, t],
   );
 
   const showDeviceFlow = (device: Device) => {
@@ -281,7 +285,7 @@ const CustomersTab = () => {
   };
 
   const closeDeviceFlow = () => {
-    deviceFlowRequestId.current += 1;
+    cancelDeviceFlow();
     setDeviceEventsLoading(false);
     setDeviceFlowOpen(false);
   };
@@ -340,28 +344,33 @@ const CustomersTab = () => {
 
   const loadDevices = useCallback(
     async (customerId: string, silent = false) => {
-      const requestId = ++deviceListRequestId.current;
+      const signal = startDeviceList();
       if (!silent) setDevicesLoading(true);
+      void customerService.getDeviceQuota(customerId, signal)
+        .then(quota => { if (!signal.aborted) setDeviceQuota(quota); })
+        .catch(() => undefined);
+      let displayed = false;
+      const apply = (deviceList: Device[]) => {
+        if (signal.aborted) return;
+        displayed = true;
+        setDevices(deviceList);
+        setDevicesLoading(false);
+      };
       try {
-        const [devList, quota] = await Promise.all([
-          customerService.getDevices(customerId),
-          customerService.getDeviceQuota(customerId),
-        ]);
-        if (requestId !== deviceListRequestId.current) return;
-        setDevices(devList);
-        setDeviceQuota(quota);
+        apply(await readWithCache('devices', customerId,
+          requestSignal => customerService.getDevices(customerId, requestSignal), { signal, onCached: apply }));
       } catch {
-        if (!silent) message.error(t("customersDevices.loadDevicesFailed"));
+        if (!silent && !displayed && !signal.aborted) message.error(t("customersDevices.loadDevicesFailed"));
       } finally {
-        if (requestId === deviceListRequestId.current) setDevicesLoading(false);
+        if (!signal.aborted) setDevicesLoading(false);
       }
     },
-    [t],
+    [startDeviceList, t],
   );
 
   const closeDeviceDrawer = () => {
-    deviceListRequestId.current += 1;
-    deviceFlowRequestId.current += 1;
+    cancelDeviceList();
+    cancelDeviceFlow();
     setDevicesLoading(false);
     setDeviceEventsLoading(false);
     setDeviceFlowOpen(false);
@@ -689,6 +698,8 @@ const CustomersTab = () => {
             icon={<MobileOutlined />}
             onClick={() => {
               setCurrentCustomer(record);
+              setDevices([]);
+              setDeviceQuota(null);
               setDeviceDrawerOpen(true);
               loadDevices(record.customerId);
             }}
@@ -1081,12 +1092,14 @@ const CustomersTab = () => {
         columns={columns}
         params={{ tenantId }}
         request={async (params) => {
+          const signal = startCustomers();
           try {
             const result = await customerService.getCustomers({
               page: (params.current || 1) - 1,
               size: params.pageSize || 20,
               tenantId,
-            });
+            }, signal);
+            signal.throwIfAborted();
             return {
               data: result.content,
               total: result.totalElements,
@@ -1511,6 +1524,8 @@ export const DevicesTab = () => {
   const { t } = useTranslation();
   const deviceTableToolbar = useProTableToolbar();
   const deviceActionRef = useRef<ActionType>();
+  const { start: startDeviceTable } = useLatestRead();
+  const [deviceTableRows, setDeviceTableRows] = useState<Device[]>();
   const [bindModalOpen, setBindModalOpen] = useState(false);
   const [bindForm] = Form.useForm();
   const deviceMutation = useSubmitGuard();
@@ -1743,12 +1758,28 @@ export const DevicesTab = () => {
             rowKey="devSerial"
             columns={columns}
             search={PRO_TABLE_SEARCH}
+            params={{ customerScope: customerId }}
+            dataSource={deviceTableRows}
             request={async () => {
+              const signal = startDeviceTable();
+              setDeviceTableRows([]);
               if (!customerId) return { data: [], success: true, total: 0 };
+              let cached: Device[] | undefined;
               try {
-                const data = await customerService.getDevices(customerId);
+                const data = await readWithCache('devices', customerId,
+                  requestSignal => customerService.getDevices(customerId, requestSignal), {
+                    signal, revalidateFresh: true,
+                    onCached: value => {
+                      cached = value;
+                      if (!signal.aborted) setDeviceTableRows(value);
+                    },
+                  });
+                signal.throwIfAborted();
+                setDeviceTableRows(data);
                 return { data, success: true, total: data.length };
               } catch {
+                if (signal.aborted) return { data: [], success: false, total: 0 };
+                if (cached) return { data: cached, success: true, total: cached.length };
                 message.error(t("customersDevices.loadDevicesFailed"));
                 return { data: [], success: false, total: 0 };
               }

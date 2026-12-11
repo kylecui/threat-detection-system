@@ -23,7 +23,9 @@ RUN --mount=type=cache,target=/root/.m2/repository \
 # Copy source and build this module only (direct POM, no reactor)
 COPY services/threat-assessment/src ./services/threat-assessment/src
 RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn package -f services/threat-assessment/pom.xml -Dmaven.test.skip=true -B -q
+    mvn package -f services/threat-assessment/pom.xml -Dmaven.test.skip=true -B -q \
+    && jar tf services/threat-assessment/target/*.jar \
+       | grep -Fx 'BOOT-INF/classes/oui-prefixes.tsv'
 
 ############################
 # Runtime stage

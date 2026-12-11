@@ -74,7 +74,11 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
     private static final List<String> CUSTOMER_ADMIN_WRITE_PATHS = List.of(
             "/api/v1/users/**",
             "/api/v1/user-config/**",
-            "/api/v1/customers/*/notification-config/**"
+            "/api/v1/customers/*/notification-config/**",
+            "/api/v1/assessment/hosts/notes",
+            "/api/v1/assessment/hosts/allowlist",
+            "/api/v1/assessment/reports",
+            "/api/v1/assessment/reports/schedules/*"
     );
     private static final Set<String> INTERNAL_ONLY_PATHS = Set.of("/api/v1/logs/ingest");
 

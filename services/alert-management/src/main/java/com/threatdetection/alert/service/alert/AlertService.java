@@ -216,6 +216,7 @@ public class AlertService {
     /**
      * 获取告警统计信息
      */
+    @Transactional(readOnly = true)
     public AlertStatistics getAlertStatistics() {
         AlertStatistics stats = new AlertStatistics();
 
@@ -236,11 +237,12 @@ public class AlertService {
         }
 
         // 其他统计
-        stats.setTotalAlerts(alertRepository.count());
-        stats.setUnresolvedAlerts(alertRepository.findUnresolvedAlerts().size());
+        AlertRepository.AnalyticsTotals totals = alertRepository.summarizeAnalytics();
+        stats.setTotalAlerts(totals.getTotal());
+        stats.setUnresolvedAlerts(Math.toIntExact(totals.getUnresolved()));
         stats.setResolvedAlerts(stats.getByStatus().getOrDefault(AlertStatus.RESOLVED, 0L));
-        stats.setEscalatedAlerts(alertRepository.countByEscalationLevelGreaterThan(0));
-        stats.setAverageResolutionTime(alertRepository.calculateAverageResolutionTime());
+        stats.setEscalatedAlerts(totals.getEscalated());
+        stats.setAverageResolutionTime(totals.getAverageResolutionTime());
 
         return stats;
     }
@@ -283,6 +285,17 @@ public class AlertService {
         }
 
         return rawPage.map(this::convertToGroupedResponse);
+    }
+
+    public Page<Alert> findAlertsForTenant(Long tenant,String customer,AlertStatus status,AlertSeverity severity,
+                                            LocalDateTime start,LocalDateTime end,Pageable pageable) {
+        return alertRepository.findForTenant(tenant,customer,status==null ? null : status.name(),
+                severity==null ? null : severity.name(),start,end,pageable);
+    }
+
+    public Page<GroupedAlertResponse> findGroupedAlertsForTenant(Long tenant,String customer,String status,int page,int size) {
+        return alertRepository.findGroupedForTenant(tenant,customer,status,PageRequest.of(page,size))
+                .map(this::convertToGroupedResponse);
     }
 
     private GroupedAlertResponse convertToGroupedResponse(Object[] row) {

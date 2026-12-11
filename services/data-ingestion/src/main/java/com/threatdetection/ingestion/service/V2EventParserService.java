@@ -56,6 +56,12 @@ public class V2EventParserService {
                 return Optional.empty();
             }
 
+            MqttLogTopic logTopic = MqttLogTopic.parse(topic);
+            if (logTopic != null && !logTopic.matches(deviceId, type)) {
+                logger.warn("V2 event does not match its MQTT topic device or event type: topic={}", topic);
+                return Optional.empty();
+            }
+
             switch (type) {
                 case "attack":
                     return parseAttackEvent(deviceId, ts, payload, data);

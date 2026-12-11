@@ -1,0 +1,37 @@
+# Optional data-plane TLS. This file is selected by INGRESS_TLS_ENABLED in the primary .env.
+services:
+  emqx:
+    ports: !override
+      - "127.0.0.1:${EMQX_TCP_HOST_PORT:-1883}:1883"
+      - "${EMQX_TLS_BIND_ADDR:-0.0.0.0}:${EMQX_TLS_HOST_PORT:-8883}:8883"
+      - "127.0.0.1:${EMQX_WS_HOST_PORT:-18084}:8083"
+    environment:
+      EMQX_AUTHORIZATION__NO_MATCH: deny
+      EMQX_AUTHORIZATION__DENY_ACTION: disconnect
+      EMQX_AUTHORIZATION__SOURCES: '[{"type":"file","enable":true,"path":"/opt/emqx/etc/tds-ingestion-acl.conf"}]'
+      # EMQX 5.5.1 masks the password field when provided separately.
+      EMQX_AUTHENTICATION__1__MECHANISM: password_based
+      EMQX_AUTHENTICATION__1__BACKEND: postgresql
+      EMQX_AUTHENTICATION__1__ENABLE: "true"
+      EMQX_AUTHENTICATION__1__SERVER: '"postgres:5432"'
+      EMQX_AUTHENTICATION__1__DATABASE: '"${POSTGRES_DB:-threat_detection}"'
+      EMQX_AUTHENTICATION__1__USERNAME: tds_emqx
+      EMQX_AUTHENTICATION__1__PASSWORD: '"${EMQX_POSTGRES_PASSWORD:-}"'
+      EMQX_AUTHENTICATION__1__PASSWORD_HASH_ALGORITHM__NAME: bcrypt
+      EMQX_AUTHENTICATION__1__POOL_SIZE: ${EMQX_AUTH_DB_POOL_SIZE:-4}
+      EMQX_AUTHENTICATION__1__QUERY: '"SELECT password_hash FROM public.mqtt_ingestion_password($${username}, $${clientid})"'
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE: /run/tds-emqx-tls/server.crt
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__KEYFILE: /run/tds-emqx-tls/server.key
+    volumes:
+      - ./emqx-ingestion.acl.conf:/opt/emqx/etc/tds-ingestion-acl.conf:ro
+      - "${EMQX_TLS_DIR:-/etc/tds-emqx/tls}:/run/tds-emqx-tls:ro"
+
+  logstash:
+    ports: !override
+      - "127.0.0.1:${SYSLOG_TCP_HOST_PORT:-9080}:9080/tcp"
+      - "${SYSLOG_TLS_BIND_ADDR:-0.0.0.0}:${SYSLOG_TLS_HOST_PORT:-9081}:9081/tcp"
+    environment:
+      PATH_CONFIG: /usr/share/logstash/pipeline/*.conf
+    volumes:
+      - "${SYSLOG_TLS_DIR:-/etc/tds-syslog/tls}:/run/tds-syslog-tls:ro"
+

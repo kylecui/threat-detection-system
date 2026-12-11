@@ -4,6 +4,7 @@ import com.threatdetection.stream.model.AttackEvent;
 import com.threatdetection.stream.model.AggregatedAttackData;
 import com.threatdetection.stream.functions.AttackEventPreprocessor;
 import com.threatdetection.stream.functions.AttackEventKeySelector;
+import com.threatdetection.stream.functions.AttackWindowAggregate;
 import com.threatdetection.stream.functions.TierWindowProcessor;
 import com.threatdetection.stream.functions.AggregationToJsonMapper;
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -208,21 +209,21 @@ public class MultiTierWindowProcessor {
         DataStream<AggregatedAttackData> tier1Aggregations = preprocessed
             .keyBy(new AttackEventKeySelector())
             .window(TumblingEventTimeWindows.of(Time.seconds(TIER1_WINDOW_SECONDS)))
-            .process(new TierWindowProcessor(1, TIER1_WINDOW_NAME))
+            .aggregate(new AttackWindowAggregate(), new TierWindowProcessor(1, TIER1_WINDOW_NAME))
             .name("tier1-" + TIER1_WINDOW_SECONDS + "s-window");
 
         // 第2层: Tier 2窗口 (主要威胁检测)
         DataStream<AggregatedAttackData> tier2Aggregations = preprocessed
             .keyBy(new AttackEventKeySelector())
             .window(TumblingEventTimeWindows.of(Time.seconds(TIER2_WINDOW_SECONDS)))
-            .process(new TierWindowProcessor(2, TIER2_WINDOW_NAME))
+            .aggregate(new AttackWindowAggregate(), new TierWindowProcessor(2, TIER2_WINDOW_NAME))
             .name("tier2-" + TIER2_WINDOW_SECONDS + "s-window");
 
         // 第3层: Tier 3窗口 (APT慢速扫描检测)
         DataStream<AggregatedAttackData> tier3Aggregations = preprocessed
             .keyBy(new AttackEventKeySelector())
             .window(TumblingEventTimeWindows.of(Time.seconds(TIER3_WINDOW_SECONDS)))
-            .process(new TierWindowProcessor(3, TIER3_WINDOW_NAME))
+            .aggregate(new AttackWindowAggregate(), new TierWindowProcessor(3, TIER3_WINDOW_NAME))
             .name("tier3-" + TIER3_WINDOW_SECONDS + "s-window");
 
         // 合并所有层级的聚合数据
