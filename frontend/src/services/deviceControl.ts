@@ -1,4 +1,9 @@
 import api from "./api";
+import {
+  getSessionCredentials,
+  isAuthenticationFailure,
+  refreshAccessToken,
+} from "./session";
 import type { AppRole } from "@/contexts/AuthContext";
 
 export const controlWriters: AppRole[] = [
@@ -110,25 +115,35 @@ export const deviceControl = {
     onNotification: () => void,
     signal: AbortSignal,
   ) => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    const response = await fetch(
-      api.getUri({ url: `${path(customer, serial)}/events/stream` }),
-      {
+    const credentials = getSessionCredentials();
+    if (!credentials.token || signal.aborted) return;
+    const url = api.getUri({ url: `${path(customer, serial)}/events/stream` });
+    const connect = (token: string) =>
+      fetch(url, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "text/event-stream",
         },
         signal,
         cache: "no-store",
-      },
-    );
+      });
+    let response = await connect(credentials.token);
+    const authDetails = response.status === 403 && response.headers.get("Content-Type")?.includes("application/json")
+      ? await response.json().catch(() => undefined)
+      : undefined;
+    if (isAuthenticationFailure(response.status, authDetails)) {
+      if (!response.bodyUsed) await response.body?.cancel();
+      if (signal.aborted) return;
+      const refreshed = await refreshAccessToken(credentials);
+      if (!refreshed || signal.aborted) return;
+      response = await connect(refreshed);
+    }
     if (
       !response.ok ||
       !response.body ||
       !response.headers.get("Content-Type")?.startsWith("text/event-stream")
     ) {
-      await response.body?.cancel();
+      if (!response.bodyUsed) await response.body?.cancel();
       throw new Error("Event stream unavailable");
     }
     const reader = response.body

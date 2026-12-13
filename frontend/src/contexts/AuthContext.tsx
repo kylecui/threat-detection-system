@@ -1,7 +1,13 @@
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
 import {
+  AUTH_STORAGE_KEYS,
   getJwtExpirationMs,
+  getJwtRefreshAtMs,
+  getSessionCredentials,
+  refreshAccessToken,
   SESSION_CLEARED_EVENT,
+  SESSION_UPDATED_EVENT,
+  storeLoginSession,
   terminateSession,
 } from '@/services/session';
 
@@ -45,13 +51,21 @@ function parseStoredUser(): AuthUser | null {
       username: parsed.username ?? '',
       displayName: parsed.displayName,
       email: parsed.email,
-      roles: (parsed.roles ?? []) as AppRole[],
+      roles: Array.isArray(parsed.roles) ? parsed.roles as AppRole[] : [],
       customerId: parsed.customerId || undefined,
       tenantId: parsed.tenantId || undefined,
     };
   } catch {
     return null;
   }
+}
+
+function sameUser(current: AuthUser | null, next: AuthUser | null): boolean {
+  if (!current || !next) return current === next;
+  return current.id === next.id && current.username === next.username
+    && current.displayName === next.displayName && current.email === next.email
+    && current.customerId === next.customerId && current.tenantId === next.tenantId
+    && current.roles.length === next.roles.length && current.roles.every(role => next.roles.includes(role));
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -61,17 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isAuthenticated = !!token && !!user;
 
   const login = useCallback((newToken: string, refreshToken: string, newUser: AuthUser) => {
-    localStorage.setItem('token', newToken);
-    localStorage.setItem('refreshToken', refreshToken);
-    localStorage.setItem('user', JSON.stringify(newUser));
-    if (newUser.customerId) {
-      localStorage.setItem('customer_id', newUser.customerId);
-    }
-    if (newUser.tenantId) {
-      localStorage.setItem('tenant_id', String(newUser.tenantId));
-    }
-    setToken(newToken);
-    setUser(newUser);
+    storeLoginSession(newToken, refreshToken, newUser);
   }, []);
 
   const logout = useCallback(() => {
@@ -90,21 +94,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isCustomerUser = user?.roles.includes('CUSTOMER_USER') ?? false;
 
   useEffect(() => {
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'token' && !e.newValue) {
-        setToken(null);
-        setUser(null);
-      }
+    const syncSession = () => {
+      const currentToken = localStorage.getItem('token');
+      const currentUser = currentToken ? parseStoredUser() : null;
+      setToken(currentToken);
+      // Scope initialization depends on user identity, so token renewal alone must not restart it.
+      setUser(previous => sameUser(previous, currentUser) ? previous : currentUser);
     };
-    const handleSessionCleared = () => {
-      setToken(null);
-      setUser(null);
+    const handleStorageChange = ({ key, storageArea }: StorageEvent) => {
+      if (storageArea && storageArea !== localStorage) return;
+      if (key === null || AUTH_STORAGE_KEYS.some(authKey => authKey === key)) syncSession();
     };
     window.addEventListener('storage', handleStorageChange);
-    window.addEventListener(SESSION_CLEARED_EVENT, handleSessionCleared);
+    window.addEventListener(SESSION_CLEARED_EVENT, syncSession);
+    window.addEventListener(SESSION_UPDATED_EVENT, syncSession);
+    syncSession();
     return () => {
       window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener(SESSION_CLEARED_EVENT, handleSessionCleared);
+      window.removeEventListener(SESSION_CLEARED_EVENT, syncSession);
+      window.removeEventListener(SESSION_UPDATED_EVENT, syncSession);
     };
   }, []);
 
@@ -112,41 +120,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!token) return undefined;
 
     const expiresAt = getJwtExpirationMs(token);
-    if (expiresAt === undefined) return undefined;
+    const refreshAt = getJwtRefreshAtMs(token);
+    if (expiresAt === undefined || refreshAt === undefined) return undefined;
 
     let timer: number | undefined;
-    const expireIfNeeded = () => {
-      if (Date.now() >= expiresAt) {
-        setToken(null);
-        setUser(null);
-        terminateSession('session_expired');
-        return true;
-      }
-      return false;
-    };
-    const scheduleExpiry = () => {
+    const scheduleRefresh = () => {
       if (timer !== undefined) window.clearTimeout(timer);
-      const remaining = expiresAt - Date.now();
+      const credentials = getSessionCredentials();
+      if (credentials.token !== token) return;
+      const remaining = (credentials.refreshToken ? refreshAt : expiresAt) - Date.now();
       if (remaining <= 0) {
-        expireIfNeeded();
+        void refreshAccessToken(credentials);
         return;
       }
       // Browsers clamp longer timers; reschedule when that boundary is reached.
-      timer = window.setTimeout(scheduleExpiry, Math.min(remaining, 2_147_000_000));
-    };
-    const handleFocus = () => {
-      if (!expireIfNeeded()) scheduleExpiry();
+      timer = window.setTimeout(scheduleRefresh, Math.min(remaining, 2_147_000_000));
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') handleFocus();
+      if (document.visibilityState === 'visible') scheduleRefresh();
     };
 
-    scheduleExpiry();
-    window.addEventListener('focus', handleFocus);
+    scheduleRefresh();
+    window.addEventListener('focus', scheduleRefresh);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
-      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('focus', scheduleRefresh);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [token]);

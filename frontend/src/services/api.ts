@@ -2,7 +2,13 @@ import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'ax
 import { message } from 'antd';
 import i18n from '@/i18n';
 import { clearReadCache } from './readCache';
-import { isAuthenticationFailure, terminateSession } from '@/services/session';
+import {
+  API_BASE_URL,
+  expireCurrentSession,
+  getSessionCredentials,
+  isAuthenticationFailure,
+  refreshAccessToken,
+} from '@/services/session';
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const RETRY_DELAY_MS = 350;
@@ -19,7 +25,13 @@ declare module 'axios' {
 type RetryConfig = InternalAxiosRequestConfig & {
   _readStartedAt?: number;
   _retried?: boolean;
+  _authRetried?: boolean;
+  _authSession?: Pick<ReturnType<typeof getSessionCredentials>, 'id' | 'token'>;
 };
+
+function isSessionEndpoint(url = ''): boolean {
+  return /\/auth\/(login|refresh)\/?$/.test(url.split(/[?#]/, 1)[0]);
+}
 
 function snakeToCamel(str: string): string {
   return str.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
@@ -42,7 +54,7 @@ function convertKeys(obj: unknown): unknown {
 }
 
 const apiClient: AxiosInstance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? '/api',
+  baseURL: API_BASE_URL,
   timeout: REQUEST_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
@@ -95,12 +107,19 @@ apiClient.interceptors.request.use(
     if (config.method?.toUpperCase() === 'GET') {
       config._readStartedAt ??= Date.now();
     }
-    const token = localStorage.getItem('token');
-    if (token && config.headers) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-
     const url = config.url || '';
+    if (!isSessionEndpoint(url)) {
+      const { id, token } = getSessionCredentials();
+      const current = { id, token };
+      if (config._authSession && (config._authSession.id !== current.id || (config._authSession.token && !token))) {
+        throw new axios.CanceledError();
+      }
+      if (config._authRetried && !current.token) throw new axios.CanceledError();
+      config._authSession = current;
+      if (current.token) config.headers.set('Authorization', `Bearer ${current.token}`);
+      // Retry the already prepared request, including its original customer scope.
+      if (config._authRetried) return config;
+    }
     const skipScopeUrls = [
       '/api/v1/auth/',
       '/api/v1/system-config',
@@ -158,12 +177,13 @@ apiClient.interceptors.response.use(
     }
     return response;
   },
-  (error: AxiosError) => {
+  async (error: AxiosError) => {
     const retryConfig = error.config as RetryConfig | undefined;
     if (axios.isCancel(error) || retryConfig?.signal?.aborted) return Promise.reject(error);
 
     const status = error.response?.status;
-    if (retryConfig?._readStartedAt !== undefined && !retryConfig._retried && (retryConfig.maxRetries ?? 1) > 0) {
+    if (retryConfig?._readStartedAt !== undefined && !retryConfig._retried && !retryConfig._authRetried
+        && (retryConfig.maxRetries ?? 1) > 0) {
       const startedAt = retryConfig._readStartedAt;
       const elapsed = Date.now() - startedAt;
       const deadline = startedAt + (retryConfig.timeout || REQUEST_TIMEOUT_MS);
@@ -180,18 +200,17 @@ apiClient.interceptors.response.use(
       }
     }
 
-    const responseData = error.response?.data;
-    const hasSession = Boolean(
-      localStorage.getItem('token')
-      || retryConfig?.headers?.Authorization,
-    );
-    if (hasSession && isAuthenticationFailure(status, responseData)) {
-      if (!retryConfig?.suppressGlobalError) {
-        const errorKey = `${status ?? 'auth'}:${retryConfig?.method ?? 'GET'}:${retryConfig?.url ?? 'unknown'}`;
-        notifyApiError(errorKey, String(i18n.t('apiErrors.unauthorized')));
+    const requestSession = retryConfig?._authSession;
+    if (retryConfig && requestSession?.token && !isSessionEndpoint(retryConfig.url)
+        && isAuthenticationFailure(status, error.response?.data)) {
+      if (retryConfig._authRetried) {
+        expireCurrentSession(requestSession);
+        throw error;
       }
-      terminateSession('session_expired');
-      return Promise.reject(error);
+      const token = await refreshAccessToken(requestSession);
+      if (retryConfig.signal?.aborted) throw new axios.CanceledError();
+      if (!token) throw error;
+      return apiClient.request({ ...retryConfig, _authRetried: true } as RetryConfig);
     }
 
     if (retryConfig?.suppressGlobalError) {
