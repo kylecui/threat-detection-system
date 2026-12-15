@@ -219,6 +219,24 @@ test.describe("Login page", () => {
     await expect(page).toHaveURL(/\/login$/);
   });
 
+  test("expired-session notice appears once in the top right and is consumed on reload", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("tds-lang", "zh-CN"));
+    await gotoReady(page, "/login?reason=session_expired&next=%2Foverview");
+
+    const notice = page.locator(".ant-notification-topRight .ant-notification-notice-warning")
+      .filter({ hasText: tr("zh-CN", "login.sessionExpired") });
+    await expect(notice).toBeVisible();
+    await expect(page.getByText(tr("zh-CN", "login.sessionExpired"), { exact: true })).toHaveCount(1);
+    await expect(page.locator("form .ant-alert-warning")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/login\?next=%2Foverview$/);
+    await expect(notice).toHaveCount(0, { timeout: 7000 });
+
+    await page.reload();
+    await waitForAppReady(page);
+    await expect(page.getByText(tr("zh-CN", "login.sessionExpired"), { exact: true })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/login\?next=%2Foverview$/);
+  });
+
   for (const language of ["zh-CN", "en-US"] as const) {
     test(`split login and expanded bootstrap remain reachable at all target widths (${language})`, async ({
       page,
@@ -234,7 +252,7 @@ test.describe("Login page", () => {
       }
 
       await requireBootstrap(page);
-      await gotoReady(page, "/login?reason=session_expired");
+      await gotoReady(page, "/login");
       await expect(page.locator(".ant-input-password-icon")).toHaveCount(2);
       await page
         .getByRole("button", {
@@ -246,9 +264,6 @@ test.describe("Login page", () => {
         page.getByText(tr(language, "login.validationUsernameRequired"), {
           exact: true,
         }),
-      ).toBeVisible();
-      await expect(
-        page.getByText(tr(language, "login.sessionExpired"), { exact: true }),
       ).toBeVisible();
       for (const viewport of [
         { width: 320, height: 600 },
@@ -318,7 +333,7 @@ test.describe("Login page", () => {
     });
   }
 
-  test("bootstrap failure and expired-session notices wrap without hiding retry or submit", async ({
+  test("bootstrap failure notice wraps without hiding retry or submit", async ({
     page,
   }) => {
     let failed = true;
@@ -331,12 +346,9 @@ test.describe("Login page", () => {
           })
         : route.fulfill({ json: { bootstrapRequired: true } }),
     );
-    await gotoReady(page, "/login?reason=session_expired");
+    await gotoReady(page, "/login");
     await expect(
       page.getByText(tr("en-US", "login.platformNotReady"), { exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByText(tr("en-US", "login.sessionExpired"), { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Login", exact: true }),

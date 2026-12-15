@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert,
   ConfigProvider,
@@ -8,6 +8,7 @@ import {
   Button,
   Spin,
   message,
+  notification,
   theme,
 } from "antd";
 import type { ThemeConfig } from "antd";
@@ -68,9 +69,28 @@ export default function LoginPage() {
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
   const [bootstrapCheckFailed, setBootstrapCheckFailed] = useState(false);
   const navigate = useNavigate();
+  const { hash, state } = useLocation();
   const [searchParams] = useSearchParams();
+  const consumedExpiry = useRef<URLSearchParams>();
   const { login } = useAuth();
-  const sessionExpired = searchParams.get("reason") === "session_expired";
+
+  useEffect(() => {
+    if (
+      searchParams.get("reason") !== "session_expired" ||
+      consumedExpiry.current === searchParams
+    ) return;
+    consumedExpiry.current = searchParams;
+    notification.warning({
+      key: "session-expired",
+      placement: "topRight",
+      duration: 4,
+      message: t("login.sessionExpired"),
+    });
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("reason");
+    navigate({ search: nextParams.toString(), hash }, { replace: true, state });
+  }, [hash, navigate, searchParams, state, t]);
 
   const checkBootstrap = () => {
     setCheckingBootstrap(true);
@@ -193,14 +213,6 @@ export default function LoginPage() {
                 layout="vertical"
                 size="large"
               >
-                {sessionExpired && (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    message={t("login.sessionExpired")}
-                    style={{ marginBottom: 16, textAlign: "left" }}
-                  />
-                )}
                 {bootstrapCheckFailed && (
                   <Alert
                     type="error"
