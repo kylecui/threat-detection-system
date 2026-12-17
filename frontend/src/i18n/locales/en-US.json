@@ -888,6 +888,7 @@
     "modelStatus": "Model Status",
     "trainingStarted": "Training started",
     "trainingDataReadiness": "Training Data Readiness",
+    "recentTierSampleCount": "Tier {{tier}} samples · last {{days}} days",
     "loaded": "Loaded",
     "notLoaded": "Not Loaded",
     "trainingTiers": "Training Tiers",

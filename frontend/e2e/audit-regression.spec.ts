@@ -287,29 +287,32 @@ test.describe("audit regression coverage", () => {
     await expect(page.getByText("0", { exact: true }).first()).toBeVisible();
   });
 
-  test("HTTP failure is surfaced to the user", async ({ page }) => {
+  test("a quick 503 is retried once before surfacing failure", async ({ page }) => {
     await authenticate(page);
-    await page.route("**/api/v1/assessment/overview-snapshot**", (route) =>
-      fulfillJson(route, { message: "audit failure" }, 500),
-    );
+    let attempts = 0;
+    await page.route("**/api/v1/assessment/overview-snapshot**", (route) => {
+      attempts += 1;
+      return fulfillJson(route, { message: "temporarily unavailable" }, 503);
+    });
 
     await gotoReady(page, "/overview");
     // A failed load still leaves the skeleton and shows the error state.
     await waitForOverviewReady(page);
     await expect(page.getByText("Failed to load overview data")).toBeVisible();
+    expect(attempts).toBe(2);
   });
 
-  test("network timeout is retried once and then surfaced", async ({ page }) => {
+  test("an exhausted overview timeout is surfaced without retry", async ({ page }) => {
     await authenticate(page);
     let attempts = 0;
-    await page.route("**/api/v1/assessment/overview-snapshot**", async (route) => {
+    await page.route("**/api/v1/assessment/overview-snapshot**", () => {
       attempts += 1;
-      await route.abort("timedout");
+      // Leave the request pending so Axios reaches its actual deadline.
     });
 
     await gotoReady(page, "/overview");
+    await expect(page.getByText("Failed to load overview data")).toBeVisible({ timeout: 15_000 });
     await waitForOverviewReady(page);
-    await expect(page.getByText("Failed to load overview data")).toBeVisible();
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(1);
   });
 });

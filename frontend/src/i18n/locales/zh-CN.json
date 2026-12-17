@@ -888,6 +888,7 @@
     "modelStatus": "模型状态",
     "trainingStarted": "训练已启动",
     "trainingDataReadiness": "训练数据就绪度",
+    "recentTierSampleCount": "Tier {{tier}} 近 {{days}} 天样本",
     "loaded": "已加载",
     "notLoaded": "未加载",
     "trainingTiers": "训练层级",

@@ -7,10 +7,10 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional, cast
+from typing import Annotated, Dict, List, Literal, Optional, cast
 
 import numpy as np
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
@@ -36,6 +36,7 @@ from app.models.schemas import (
 )
 from app.monitoring.drift import DriftMonitor
 from app.persistence.db_writer import MlPredictionWriter
+from app.persistence.training_sample_counts import SAMPLE_WINDOW_DAYS, count_training_samples
 from app.serving.engine import InferenceEngine, get_engine
 from app.serving.scorer import (
     anomaly_type,
@@ -79,7 +80,7 @@ class AppState:
 
 state = AppState()
 
-_data_readiness_cache: Dict[str, tuple[float, dict[str, object]]] = {}
+_data_readiness_cache: dict[tuple[str | None, int | None], tuple[float, dict[str, object]]] = {}
 _data_readiness_lock = asyncio.Lock()
 
 
@@ -513,11 +514,17 @@ async def training_status() -> TrainingStatusResponse:
 
 
 @app.get("/api/v1/ml/train/data-readiness")
-async def data_readiness(customerId: Optional[str] = None) -> dict[str, object]:
+async def data_readiness(
+    customer_id: str | None = None,
+    legacy_customer_id: Annotated[str | None, Query(alias="customerId")] = None,
+    tenant_id: Annotated[int | None, Query(gt=0)] = None,
+) -> dict[str, object]:
+    customer = customer_id if customer_id is not None else legacy_customer_id
+    if customer is not None and not customer.strip():
+        raise HTTPException(status_code=422, detail="customer_id must not be blank")
+    tenant = tenant_id if customer is None else None
+    cache_key = (customer, tenant)
     try:
-        from app.training.trainer import count_training_samples
-
-        cache_key = customerId or "__global__"
         now = time.monotonic()
         cached = _data_readiness_cache.get(cache_key)
         if cached is not None and now - cached[0] < settings.data_readiness_cache_seconds:
@@ -539,22 +546,24 @@ async def data_readiness(customerId: Optional[str] = None) -> dict[str, object]:
                 asyncio.to_thread(
                     count_training_samples,
                     settings.database_url,
-                    customerId,
+                    customer,
+                    tenant,
                     settings.data_readiness_query_timeout_ms,
                 ),
-                timeout=(settings.data_readiness_query_timeout_ms / 1000) + 1,
+                timeout=(settings.data_readiness_query_timeout_ms / 1000) + 2,
             )
             result: dict[str, object] = {
                 "ready": any(c > 0 for c in counts.values()),
                 "sampleCounts": counts,
+                "sampleWindowDays": SAMPLE_WINDOW_DAYS,
                 "minimumRequired": {
                     "autoencoder": 1,
                     "bigru": 20,
                     "perCustomer": settings.per_customer_min_samples,
                 },
             }
-            if customerId is not None:
-                result["customerId"] = customerId
+            if customer is not None:
+                result["customerId"] = customer
                 result["customerEligible"] = all(
                     c >= settings.per_customer_min_samples for c in counts.values()
                 )

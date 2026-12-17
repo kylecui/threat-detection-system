@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,7 +37,7 @@ class Settings(BaseSettings):
     # Per-customer model training
     per_customer_min_samples: int = 200
     data_readiness_cache_seconds: int = 30
-    data_readiness_query_timeout_ms: int = 5000
+    data_readiness_query_timeout_ms: int = Field(default=1500, gt=0)
 
     # Phase 4C: Model hot-reload
     model_watch_enabled: bool = False

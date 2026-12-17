@@ -79,10 +79,24 @@ class MlService {
     return response.data;
   }
 
-  async getDataReadiness(): Promise<MlDataReadiness> {
+  async getDataReadiness(
+    customerId: string | undefined,
+    tenantId: number | undefined,
+    signal: AbortSignal,
+  ): Promise<MlDataReadiness> {
     const response = await apiClient.get<MlDataReadiness>(
       '/api/v1/ml/train/data-readiness',
-      { timeout: 7000, maxRetries: 0, suppressGlobalError: true }
+      {
+        params: {
+          customer_id: customerId,
+          tenant_id: customerId ? undefined : tenantId,
+        },
+        skipScope: true,
+        signal,
+        timeout: 7000,
+        maxRetries: 0,
+        suppressGlobalError: true,
+      }
     );
     return response.data;
   }

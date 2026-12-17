@@ -81,6 +81,7 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
             "/api/v1/assessment/reports/schedules/*"
     );
     private static final Set<String> INTERNAL_ONLY_PATHS = Set.of("/api/v1/logs/ingest");
+    private static final String ML_DATA_READINESS_PATH = "/api/v1/ml/train/data-readiness";
 
     private final DatabaseClient databaseClient;
 
@@ -137,6 +138,18 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
             Matcher tenantMatcher = TENANT_CUSTOMERS_PATH.matcher(path);
             if (tenantMatcher.matches() && !tenantMatcher.group(1).equals(String.valueOf(tenantId))) {
                 return forbidden(exchange.getResponse(), "Tenant scope mismatch");
+            }
+
+            if (ML_DATA_READINESS_PATH.equals(path)) {
+                var parameters = exchange.getRequest().getQueryParams();
+                String customerId = parameters.containsKey("customer_id")
+                        ? parameters.getFirst("customer_id") : parameters.getFirst("customerId");
+                if (customerId != null) {
+                    return customerBelongsToTenant(customerId, tenantId)
+                            .flatMap(allowed -> allowed
+                                    ? chain.filter(scopeRequest(exchange, customerId, tenantId))
+                                    : forbidden(exchange.getResponse(), "Customer is outside the caller tenant"));
+                }
             }
 
             String pathCustomerId = extractCustomerResourceId(path);

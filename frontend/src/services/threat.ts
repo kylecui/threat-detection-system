@@ -35,7 +35,6 @@ class ThreatService {
           },
           signal: requestSignal,
           timeout: 10_000,
-          maxRetries: 0,
           suppressGlobalError: true,
         },
       );

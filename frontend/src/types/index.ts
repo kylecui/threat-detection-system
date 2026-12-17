@@ -537,6 +537,7 @@ export interface MlTrainingStatus {
 export interface MlDataReadiness {
   ready: boolean;
   sampleCounts?: Record<number, number>;
+  sampleWindowDays?: number;
   minimumRequired?: { autoencoder: number; bigru: number };
   error?: string;
 }

@@ -7,13 +7,18 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.r2dbc.core.RowsFetchSpec;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RbacAuthorizationFilterTest {
 
@@ -64,6 +69,72 @@ class RbacAuthorizationFilterTest {
             assertThat(invoked).as("downstream chain for %s", method).isTrue();
             assertThat(exchange.getResponse().getStatusCode()).isNull();
         }
+    }
+
+    @Test
+    void customerReadinessAlwaysUsesTheAuthenticatedCustomer() {
+        var exchange = readiness("CUSTOMER_ADMIN", "?customer_id=other&customerId=also-other");
+        filter.filter(exchange, scoped -> {
+            var params = scoped.getRequest().getQueryParams();
+            assertThat(params.get("customer_id")).containsExactly("customer-1");
+            assertThat(params.get("customerId")).containsExactly("customer-1");
+            return Mono.empty();
+        }).block();
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
+    }
+
+    @Test
+    void tenantAggregateUsesTheAuthenticatedTenant() {
+        var exchange = readiness("TENANT_ADMIN", "?tenant_id=99");
+        filter.filter(exchange, scoped -> {
+            var params = scoped.getRequest().getQueryParams();
+            assertThat(params.get("tenant_id")).containsExactly("1");
+            assertThat(params.containsKey("customer_id")).isFalse();
+            return Mono.empty();
+        }).block();
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void tenantReadinessValidatesThePreferredCustomerAndNormalizesBothAliases() {
+        var database = mock(DatabaseClient.class);
+        var query = mock(DatabaseClient.GenericExecuteSpec.class);
+        RowsFetchSpec<Boolean> rows = mock(RowsFetchSpec.class);
+        when(database.sql(anyString())).thenReturn(query);
+        when(query.bind("customerId", "customer-1")).thenReturn(query);
+        when(query.bind("customerId", "other")).thenReturn(query);
+        when(query.bind("tenantId", 1L)).thenReturn(query);
+        when(query.map(any(BiFunction.class))).thenReturn(rows);
+        when(rows.one()).thenReturn(Mono.just(true), Mono.just(false));
+        var tenantFilter = new RbacAuthorizationFilter(database);
+
+        var allowed = readiness("TENANT_ADMIN", "?customer_id=customer-1&customerId=other");
+        tenantFilter.filter(allowed, scoped -> {
+            var params = scoped.getRequest().getQueryParams();
+            assertThat(params.get("customer_id")).containsExactly("customer-1");
+            assertThat(params.get("customerId")).containsExactly("customer-1");
+            return Mono.empty();
+        }).block();
+        assertThat(allowed.getResponse().getStatusCode()).isNull();
+
+        var denied = readiness("TENANT_ADMIN", "?customerId=other");
+        var forwarded = new AtomicBoolean();
+        tenantFilter.filter(denied, scoped -> {
+            forwarded.set(true);
+            return Mono.empty();
+        }).block();
+        assertThat(denied.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(forwarded).isFalse();
+    }
+
+    private MockServerWebExchange readiness(String role, String query) {
+        return MockServerWebExchange.from(MockServerHttpRequest
+                .get("/api/v1/ml/train/data-readiness" + query)
+                .header("X-Auth-Roles", role)
+                .header("X-Customer-Id", "customer-1")
+                .header("X-Tenant-Id", "1")
+                .build());
     }
 
     private MockServerWebExchange exchange(HttpMethod method, String role) {

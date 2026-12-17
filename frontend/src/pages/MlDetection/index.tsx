@@ -17,6 +17,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import SemanticStatusTag from '@/components/SemanticStatusTag';
 import TableCellText from '@/components/TableCellText';
+import { useScope } from '@/contexts/ScopeContext';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import mlService from '@/services/ml';
 import { formatDateTime } from '@/utils/formatDateTime';
 import type {
@@ -30,7 +32,10 @@ import type {
 } from '@/types';
 import '../operations.css';
 
-const MlDetection = () => {
+const MlDetectionPage = ({ customerId, tenantId }: {
+  customerId?: string;
+  tenantId?: number;
+}) => {
   const { t } = useTranslation();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
@@ -52,6 +57,7 @@ const MlDetection = () => {
   const mountedRef = useRef(true);
   const refreshInFlightRef = useRef(false);
   const trainingPollTimerRef = useRef<number | undefined>(undefined);
+  const { start: startReadiness } = useLatestRead();
 
   const loadPrimary = useCallback(async (showPageLoading: boolean) => {
     if (showPageLoading) setLoading(true);
@@ -69,6 +75,7 @@ const MlDetection = () => {
   }, []);
 
   const loadSecondary = useCallback(async () => {
+    const readinessSignal = startReadiness();
     if (mountedRef.current) setReadinessLoading(true);
     const [buffer, drift, shadow, nextTraining, readiness] =
       await Promise.all([
@@ -76,9 +83,9 @@ const MlDetection = () => {
         mlService.getDriftStatus().catch(() => null),
         mlService.getShadowStats().catch(() => null),
         mlService.getTrainingStatus().catch(() => null),
-        mlService.getDataReadiness().catch(() => null),
+        mlService.getDataReadiness(customerId, tenantId, readinessSignal).catch(() => null),
       ]);
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || readinessSignal.aborted) return;
     setBufferStats(buffer);
     setDriftStatus(drift);
     setShadowStats(shadow);
@@ -86,7 +93,7 @@ const MlDetection = () => {
     setDataReadiness(readiness);
     if (nextTraining) setTraining(nextTraining.training);
     setReadinessLoading(false);
-  }, []);
+  }, [customerId, startReadiness, tenantId]);
 
   const refreshAll = useCallback(
     async (showPageLoading = false) => {
@@ -561,7 +568,9 @@ const MlDetection = () => {
                           key={tier}
                         >
                           <span>
-                            {t('mlDetection.tierSampleCount', { tier })}
+                            {dataReadiness.sampleWindowDays
+                              ? t('mlDetection.recentTierSampleCount', { tier, days: dataReadiness.sampleWindowDays })
+                              : t('mlDetection.tierSampleCount', { tier })}
                           </span>
                           <strong>{count.toLocaleString()}</strong>
                         </div>
@@ -793,4 +802,15 @@ const MlDetection = () => {
   );
 };
 
-export default MlDetection;
+export default function MlDetection() {
+  const { initialized, effectiveCustomerId, tenantId } = useScope();
+  if (!initialized) return <Skeleton active />;
+
+  return (
+    <MlDetectionPage
+      key={JSON.stringify([effectiveCustomerId, tenantId])}
+      customerId={effectiveCustomerId}
+      tenantId={tenantId}
+    />
+  );
+}
