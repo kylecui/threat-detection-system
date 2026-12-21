@@ -155,9 +155,9 @@ class OverviewTrendContract(unittest.TestCase):
     def test_overview_maps_in_one_typed_place(self) -> None:
         for legacy in (r"item:\s*any", r"item\.value", r"\.timestamp\b", r"count \?\? item"):
             self.assertIsNone(re.search(legacy, self.overview), legacy)
-        self.assertIn("toTrendChartData(trend, hours, t('overview.threatCount'))", self.overview)
+        self.assertIn("toTrendChartData(trend?.points, trend?.hours ?? 24, t('overview.threatCount'), timezone)", self.overview)
         self.assertIn("value: point.count", self.mapper)
-        self.assertIn("time: formatLabel(point.timestamp)", self.mapper)
+        self.assertIn("time: formatLabel(point.timestamp, timezone)", self.mapper)
         self.assertNotRegex(self.mapper, r"\?\?\s*0|\|\|\s*0|\.value|any\b")
 
     def test_fixtures_use_only_dto_fields(self) -> None:

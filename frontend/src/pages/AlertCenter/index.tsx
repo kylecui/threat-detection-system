@@ -42,7 +42,7 @@ import type {
 import { AlertStatus, AlertSeverity } from "@/types";
 import alertService from "@/services/alert";
 import { useScope } from "@/contexts/ScopeContext";
-import { formatDateTime } from "@/utils/formatDateTime";
+import DateTimeText from '@/components/DateTimeText';
 import { formatAlertOwner } from "@/utils/alertDisplay";
 import type { TableColumnsType } from "antd";
 import useSubmitGuard from "@/hooks/useSubmitGuard";
@@ -540,7 +540,7 @@ const AlertCenter = () => {
       width: 180,
       valueType: "dateTime",
       search: false,
-      render: (_, record) => formatDateTime(record.createdAt),
+      render: (_, record) => <DateTimeText value={record.createdAt} />,
     },
     {
       title: t("common.actions"),
@@ -650,7 +650,7 @@ const AlertCenter = () => {
         title: t("common.createdAt"),
         dataIndex: "latestAlertTime",
         width: 180,
-        render: (time: string) => formatDateTime(time),
+        render: (time: string) => <DateTimeText value={time} />,
       },
     ],
     [t],
@@ -704,7 +704,7 @@ const AlertCenter = () => {
         dataIndex: "createdAt",
         width: 180,
         align: "center",
-        render: (time: string) => formatDateTime(time),
+        render: (time: string) => <DateTimeText value={time} />,
       },
       {
         title: t("common.actions"),
@@ -1053,10 +1053,10 @@ const AlertCenter = () => {
                 </Descriptions.Item>
               )}
               <Descriptions.Item label={t("common.createdAt")}>
-                {formatDateTime(detailAlert.createdAt)}
+                {<DateTimeText value={detailAlert.createdAt} />}
               </Descriptions.Item>
               <Descriptions.Item label={t("alertCenter.updatedAt")}>
-                {formatDateTime(detailAlert.updatedAt)}
+                {<DateTimeText value={detailAlert.updatedAt} />}
               </Descriptions.Item>
               <Descriptions.Item label={t("common.description")}>
                 <Typography.Paragraph
@@ -1071,7 +1071,7 @@ const AlertCenter = () => {
                     {detailAlert.resolvedBy || "-"}
                   </Descriptions.Item>
                   <Descriptions.Item label={t("alertCenter.resolvedAt")}>
-                    {formatDateTime(detailAlert.resolvedAt)}
+                    {<DateTimeText value={detailAlert.resolvedAt} />}
                   </Descriptions.Item>
                   <Descriptions.Item label={t("alertCenter.resolution")}>
                     <Typography.Paragraph

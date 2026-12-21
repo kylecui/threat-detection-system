@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import {
   Card,
   Form,
@@ -625,7 +625,7 @@ const AIConfig = () => {
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 180,
-      render: (createdAt?: string) => formatDateTime(createdAt),
+      render: (createdAt?: string) => <DateTimeText value={createdAt} />,
     },
     {
       title: t('common.actions'),

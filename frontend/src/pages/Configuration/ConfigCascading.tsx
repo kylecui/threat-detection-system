@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import {
   Alert,
   Button,
@@ -454,7 +454,7 @@ const ConfigCascading = () => {
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 180,
-      render: (value?: string) => formatDateTime(value),
+      render: (value?: string) => <DateTimeText value={value} />,
     },
     {
       title: t('common.actions'),

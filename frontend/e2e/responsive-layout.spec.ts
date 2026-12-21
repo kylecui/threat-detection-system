@@ -78,6 +78,23 @@ test.afterEach(async ({ page }) => {
   expect(getApiMockReport(page).unexpectedRequests).toEqual([]);
 });
 
+test("the header timezone control fits from 320px through 1920px", async ({ page }) => {
+  await setAuthState(page, "SUPER_ADMIN");
+  await gotoReady(page, "/overview");
+  const header = page.locator(".tds-header");
+  const trigger = header.getByRole("button", { name: /^Time zone:/ });
+  for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(trigger).toBeVisible();
+    const container = await box(header);
+    await noHorizontalOverflow(header, `header at ${width}px`);
+    for (const button of await header.getByRole("button").all()) {
+      if (await button.isVisible()) expectInside(await box(button), container, `header button at ${width}px`);
+    }
+    await pageDoesNotScroll(page);
+  }
+});
+
 test.describe("INTERACTION-006 device data-flow summary", () => {
   const surface = TABLE_SURFACES.find((item) => item.id === "customers-device-events-modal")!;
 

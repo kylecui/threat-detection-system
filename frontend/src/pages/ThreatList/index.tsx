@@ -39,8 +39,10 @@ import {
 } from "@ant-design/icons";
 import type { TableColumnsType, TableProps } from "antd";
 import type { Dayjs } from "dayjs";
-import dayjs from "dayjs";
-import { formatDateTime as formatLocalizedDateTime } from "@/utils/formatDateTime";
+import DateTimeText from "@/components/DateTimeText";
+import { formatDateTime } from "@/utils/formatDateTime";
+import { zonedDayStartToUtcIso, zonedDayEndToUtcIso } from "@/utils/timezone";
+import { useTimezone } from "@/contexts/TimezoneContext";
 import { useTranslation } from "react-i18next";
 import threatService from "@/services/threat";
 import type {
@@ -77,10 +79,6 @@ const THREAT_LEVEL_COLOR_MAP: Record<ThreatLevel, string> = {
   [ThreatLevel.INFO]: "default",
 };
 
-function formatDateTime(value?: string): string {
-  return formatLocalizedDateTime(value);
-}
-
 function formatNumber(value?: number): string {
   if (typeof value !== "number" || Number.isNaN(value)) return "-";
   return value.toFixed(2);
@@ -115,6 +113,11 @@ function triggerBlobDownload(
   URL.revokeObjectURL(url);
 }
 
+function exportFileName(timezone: string, extension: "csv" | "json") {
+  const timestamp = formatDateTime(new Date(), timezone).replace(/[-:]/g, "").replace(" ", "-");
+  return `threat-list-${timestamp}.${extension}`;
+}
+
 /**
  * 威胁列表页面（增强版）
  *
@@ -127,6 +130,7 @@ function triggerBlobDownload(
  */
 const ThreatList = () => {
   const { t } = useTranslation();
+  const { timezone } = useTimezone();
   const detectionWindowLabel = useCallback(
     (tier?: number): string => {
       if (tier === 1) return t("overview.tier1Window");
@@ -216,6 +220,7 @@ const ThreatList = () => {
   // ─────────────────────────────────────────────────────────────
   // 查询参数构建
   // ─────────────────────────────────────────────────────────────
+  const filterTimezone = timeRangeFilter?.[0] && timeRangeFilter[1] ? timezone : undefined;
   const queryFilter = useMemo<ThreatQueryFilter>(() => {
     const filter: ThreatQueryFilter = {
       customer_id: effectiveCustomerId,
@@ -231,14 +236,10 @@ const ThreatList = () => {
       filter.detection_tier = detectionTierFilter;
     }
 
-    if (
-      timeRangeFilter &&
-      timeRangeFilter.length === 2 &&
-      timeRangeFilter[0] &&
-      timeRangeFilter[1]
-    ) {
-      filter.start_time = timeRangeFilter[0].startOf("day").toISOString();
-      filter.end_time = timeRangeFilter[1].endOf("day").toISOString();
+    if (filterTimezone && timeRangeFilter?.[0] && timeRangeFilter[1]) {
+      const [start, end] = timeRangeFilter;
+      filter.start_time = zonedDayStartToUtcIso(start.year(), start.month() + 1, start.date(), filterTimezone);
+      filter.end_time = zonedDayEndToUtcIso(end.year(), end.month() + 1, end.date(), filterTimezone);
     }
 
     if (debouncedAttackMac) {
@@ -253,6 +254,7 @@ const ThreatList = () => {
     threatLevelFilter,
     detectionTierFilter,
     timeRangeFilter,
+    filterTimezone,
     debouncedAttackMac,
   ]);
 
@@ -454,11 +456,10 @@ const ThreatList = () => {
       return;
     }
 
-    const csv = threatService.exportThreatsToCsv(threats);
-    const fileName = `threat-list-${dayjs().format("YYYYMMDD-HHmmss")}.csv`;
-    triggerBlobDownload(csv, fileName, "text/csv;charset=utf-8;");
+    const csv = threatService.exportThreatsToCsv(threats, timezone);
+    triggerBlobDownload(csv, exportFileName(timezone, "csv"), "text/csv;charset=utf-8;");
     message.success(t("threatList.csvExportSuccess"));
-  }, [threats, t]);
+  }, [threats, t, timezone]);
 
   const exportJson = useCallback(() => {
     if (threats.length === 0) {
@@ -466,11 +467,10 @@ const ThreatList = () => {
       return;
     }
 
-    const json = threatService.exportThreatsToJson(threats);
-    const fileName = `threat-list-${dayjs().format("YYYYMMDD-HHmmss")}.json`;
-    triggerBlobDownload(json, fileName, "application/json;charset=utf-8;");
+    const json = threatService.exportThreatsToJson(threats, timezone);
+    triggerBlobDownload(json, exportFileName(timezone, "json"), "application/json;charset=utf-8;");
     message.success(t("threatList.jsonExportSuccess"));
-  }, [threats, t]);
+  }, [threats, t, timezone]);
 
   // ─────────────────────────────────────────────────────────────
   // 筛选重置
@@ -572,7 +572,7 @@ const ThreatList = () => {
         key: "assessmentTime",
         width: 180,
         align: "center",
-        render: (time: string) => formatDateTime(time),
+        render: (time: string) => <DateTimeText value={time} />,
       },
       {
         title: t("threatList.attackMac"),
@@ -753,7 +753,7 @@ const ThreatList = () => {
         dataIndex: "latestAssessmentTime",
         width: 180,
         align: "center",
-        render: (time: string) => formatDateTime(time),
+        render: (time: string) => <DateTimeText value={time} />,
       },
     ],
     [t],
@@ -1115,10 +1115,10 @@ const ThreatList = () => {
                   : "-"}
               </Descriptions.Item>
               <Descriptions.Item label={t("threatList.assessmentTime")}>
-                {formatDateTime(activeThreatDetail.assessmentTime)}
+                <DateTimeText value={activeThreatDetail.assessmentTime} />
               </Descriptions.Item>
               <Descriptions.Item label={t("common.createdAt")}>
-                {formatDateTime(activeThreatDetail.createdAt)}
+                <DateTimeText value={activeThreatDetail.createdAt} />
               </Descriptions.Item>
               <Descriptions.Item
                 label={t("threatList.mitigationRecommendations")}

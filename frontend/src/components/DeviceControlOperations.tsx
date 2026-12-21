@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import ControlJsonPreview from "./ControlJsonPreview";
 import { Alert, Button, Collapse, Input, Modal, Space, Table } from "antd";
 import PermissionGate from "./PermissionGate";
 import type { AppRole } from "@/contexts/AuthContext";
@@ -142,11 +143,7 @@ export default function DeviceControlOperations({
         { title: "操作", render: (_, row) => rowActions(row) },
       ]}
       expandable={{
-        expandedRowRender: (row) => (
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            {JSON.stringify(row, null, 2)}
-          </pre>
-        ),
+        expandedRowRender: (row) => <ControlJsonPreview value={row} />,
       }}
     />
   );
@@ -238,11 +235,7 @@ export default function DeviceControlOperations({
                   </PermissionGate>
                 </Space>
                 {latest("channel.diagnostics") && (
-                  <pre
-                    style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-                  >
-                    {JSON.stringify(latest("channel.diagnostics"), null, 2)}
-                  </pre>
+                  <ControlJsonPreview value={latest("channel.diagnostics")} />
                 )}
               </Space>
             ),

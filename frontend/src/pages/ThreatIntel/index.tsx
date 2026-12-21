@@ -36,7 +36,7 @@ import type {
 } from "@/types";
 import { IntelSeverity } from "@/types";
 import intelService from "@/services/intel";
-import { formatDateTimeMinute } from "@/utils/formatDateTime";
+import DateTimeText from '@/components/DateTimeText';
 import { getConfigsByCategory } from "@/services/config";
 import SemanticStatusTag, {
   type SemanticStatusTone,
@@ -287,7 +287,7 @@ const ThreatIntel = () => {
       dataIndex: "lastSeenAt",
       width: 160,
       search: false,
-      render: (_, record) => formatDateTimeMinute(record.lastSeenAt),
+      render: (_, record) => <DateTimeText value={record.lastSeenAt} precision="minute" />,
     },
     {
       title: t("common.actions"),
@@ -454,7 +454,7 @@ const ThreatIntel = () => {
       key: "lastPollAt",
       width: 156,
       responsive: ["md"],
-      render: (val?: string) => (val ? formatDateTimeMinute(val) : "-"),
+      render: (val?: string) => (val ? <DateTimeText value={val} precision="minute" /> : "-"),
     },
     {
       title: t("common.actions"),
@@ -647,7 +647,7 @@ const ThreatIntel = () => {
             </Descriptions.Item>
             <Descriptions.Item label={t("threatIntel.lastSeen")}>
               {lookupResult.lastSeenAt
-                ? formatDateTimeMinute(lookupResult.lastSeenAt)
+                ? <DateTimeText value={lookupResult.lastSeenAt} precision="minute" />
                 : "-"}
             </Descriptions.Item>
             <Descriptions.Item label={t("threatIntel.tireScore")}>

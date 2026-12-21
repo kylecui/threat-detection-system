@@ -3,7 +3,8 @@ import { useLatestRead } from '@/hooks/useLatestRead';
 import { Alert, Button, Grid, Skeleton, Table } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import dayjs from 'dayjs';
+import DateTimeText from '@/components/DateTimeText';
+import { parseUtcDate } from '@/utils/formatDateTime';
 import { useTranslation } from 'react-i18next';
 import SemanticStatusTag, {
   type SemanticStatusTone,
@@ -31,7 +32,7 @@ const PipelineHealth = () => {
   const [loading, setLoading] = useState(true);
   const [health, setHealth] = useState<PipelineHealthResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lastRefresh, setLastRefresh] = useState('');
+  const [lastRefresh, setLastRefresh] = useState<Date>();
   const { start: startHealth, cancel: cancelHealth } = useLatestRead();
 
   const serviceLabels: Record<string, string> = {
@@ -91,7 +92,7 @@ const PipelineHealth = () => {
       if (signal.aborted) return;
       setHealth(result);
       setError(null);
-      setLastRefresh(new Date().toLocaleTimeString('zh-CN'));
+      setLastRefresh(new Date());
     } catch {
       if (!signal.aborted) setError(t('pipelineHealth.errorCannotConnect'));
     } finally {
@@ -146,9 +147,7 @@ const PipelineHealth = () => {
     (service) => service.data.status === 'DOWN',
   );
   const pipeline = health?.pipeline;
-  const lastEventTime = pipeline?.lastEventReceived
-    ? dayjs(pipeline.lastEventReceived)
-    : null;
+  const lastEventTime = parseUtcDate(pipeline?.lastEventReceived);
   const eventStale = lastEventTime
     ? Date.now() - lastEventTime.valueOf() > EVENT_STALE_THRESHOLD_MS
     : false;
@@ -304,7 +303,7 @@ const PipelineHealth = () => {
         <div className="tds-operate-statusbar__actions">
           {lastRefresh ? (
             <span className="tds-operate-freshness">
-              {t('pipelineHealth.lastRefresh')}: {lastRefresh} ·{' '}
+              {t('pipelineHealth.lastRefresh')}: <DateTimeText value={lastRefresh} precision="time" /> ·{' '}
               {t('pipelineHealth.autoRefreshEvery10s')}
             </span>
           ) : null}
@@ -350,7 +349,7 @@ const PipelineHealth = () => {
             <span>{t('pipelineHealth.lastEventReceived')}</span>
             {lastEventTime ? (
               <strong className={eventStale ? 'tds-operate-value--danger' : ''}>
-                {lastEventTime.format('HH:mm:ss')}
+                <DateTimeText value={lastEventTime} precision="time" />
               </strong>
             ) : (
               <em>—</em>

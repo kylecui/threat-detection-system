@@ -986,7 +986,15 @@
     "title": "Threat Detection System",
     "user": "User",
     "toggleTheme": "Toggle theme",
-    "switchLanguage": "Switch language"
+    "switchLanguage": "Switch language",
+    "timezone": {
+      "label": "Time zone",
+      "switch": "Time zone: {{timezone}}",
+      "auto": "Follow browser ({{timezone}} · {{offset}})",
+      "custom": "Custom IANA time zone",
+      "apply": "Apply",
+      "invalid": "Enter a valid IANA time zone."
+    }
   },
   "scope": {
     "selectTenant": "Select tenant",

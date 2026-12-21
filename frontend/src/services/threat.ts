@@ -1,5 +1,7 @@
 import apiClient from './api';
 import { readWithCache } from './readCache';
+import { formatZonedIso } from '@/utils/formatDateTime';
+import { getTimeZone } from '@/utils/timezone';
 import type {
   ThreatAssessment,
   GroupedThreatResponse,
@@ -193,7 +195,7 @@ class ThreatService {
   /**
    * 导出当前页威胁数据为CSV字符串
    */
-  exportThreatsToCsv(threats: ThreatAssessment[]): string {
+  exportThreatsToCsv(threats: ThreatAssessment[], timezone = getTimeZone()): string {
     const headers = [
       'id',
       'customerId',
@@ -224,7 +226,7 @@ class ThreatService {
     const rows = threats.map((item) => [
       item.id,
       item.customerId,
-      item.assessmentTime,
+      formatZonedIso(item.assessmentTime, timezone) ?? item.assessmentTime,
       item.attackMac,
       item.attackIp ?? '',
       item.threatLevel,
@@ -236,7 +238,7 @@ class ThreatService {
       item.portList ?? '',
       item.portRiskScore ?? '',
       item.detectionTier ?? '',
-      item.createdAt,
+      formatZonedIso(item.createdAt, timezone) ?? item.createdAt,
       item.mitigationRecommendations?.join('; ') ?? '',
     ]);
 
@@ -247,8 +249,12 @@ class ThreatService {
   /**
    * 导出当前页威胁数据为JSON字符串
    */
-  exportThreatsToJson(threats: ThreatAssessment[]): string {
-    return JSON.stringify(threats, null, 2);
+  exportThreatsToJson(threats: ThreatAssessment[], timezone = getTimeZone()): string {
+    return JSON.stringify(threats.map(item => ({
+      ...item,
+      assessmentTime: formatZonedIso(item.assessmentTime, timezone) ?? item.assessmentTime,
+      createdAt: formatZonedIso(item.createdAt, timezone) ?? item.createdAt,
+    })), null, 2);
   }
 }
 

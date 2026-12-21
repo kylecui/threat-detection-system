@@ -27,7 +27,9 @@ test("shows both heartbeat clocks, pages through records, and marks silent reads
   await expect(dialog.getByRole("tab", { name: "Heartbeat History" })).toHaveAttribute("aria-selected", "true");
   await expect(history.getByRole("columnheader", { name: "Heartbeat Sent Time" })).toBeVisible();
   await expect(history.getByRole("columnheader", { name: "Heartbeat Received Time" })).toBeVisible();
-  await expect(history.getByRole("cell", { name: /02:17:45/ }).locator("span[title]")).toHaveAttribute("title", DEVICE_HEARTBEATS[0].rawTime!);
+  await expect(history.getByRole("cell", { name: /02:17:45/ }).locator("time[title]")).toHaveAttribute(
+    "title", `UTC: 2026-12-21 02:17:45Z\n${DEVICE_HEARTBEATS[0].rawTime}`,
+  );
   await expect(history.getByRole("cell", { name: /02:17:46/ })).toBeVisible();
   await expect(history.getByRole("row").filter({ has: page.getByRole("cell", { name: "V1", exact: true }) })
     .getByRole("cell").first()).toHaveText("-");

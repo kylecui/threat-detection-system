@@ -5,7 +5,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { useScope } from '@/contexts/ScopeContext';
 import { reports, type TriageRow } from '@/services/reports';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import './reports.css';
 
 export default function TriageBoard() {
@@ -52,7 +52,7 @@ export default function TriageBoard() {
     { title: t('reports.triage.devices'), key: 'devices', align: 'right', sorter: (left, right) => left.online - right.online,
       render: (_, row) => <span>{row.online} / {row.total}</span> },
     { title: t('reports.triage.lastAttack'), dataIndex: 'lastAttack', sorter: (left, right) =>
-      (left.lastAttack || '').localeCompare(right.lastAttack || ''), render: value => value ? formatDateTime(value) : '—' },
+      (left.lastAttack || '').localeCompare(right.lastAttack || ''), render: value => value ? <DateTimeText value={value} /> : '—' },
     { title: t('reports.triage.action'), key: 'actions', render: (_, row) => <Button size="small"
       onClick={() => open(row.customerId, '/investigate/assets')}>{t('reports.triage.hosts')}</Button> },
   ];

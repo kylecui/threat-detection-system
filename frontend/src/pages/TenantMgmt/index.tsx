@@ -13,7 +13,7 @@ import {
 } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { formatDateTime } from "@/utils/formatDateTime";
+import DateTimeText from '@/components/DateTimeText';
 import type { Tenant, CreateTenantRequest, UpdateTenantRequest } from "@/types";
 import { TenantStatus } from "@/types";
 import {
@@ -198,7 +198,7 @@ export default function TenantMgmt() {
       dataIndex: "createdAt",
       key: "createdAt",
       width: 180,
-      render: (value?: string) => formatDateTime(value),
+      render: (value?: string) => <DateTimeText value={value} />,
     },
     {
       title: t("common.status"),

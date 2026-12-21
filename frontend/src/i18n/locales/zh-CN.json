@@ -986,7 +986,15 @@
     "title": "威胁检测系统",
     "user": "用户",
     "toggleTheme": "切换主题",
-    "switchLanguage": "切换语言"
+    "switchLanguage": "切换语言",
+    "timezone": {
+      "label": "时区",
+      "switch": "时区：{{timezone}}",
+      "auto": "跟随浏览器（{{timezone}} · {{offset}}）",
+      "custom": "自定义 IANA 时区",
+      "apply": "应用",
+      "invalid": "请输入有效的 IANA 时区。"
+    }
   },
   "scope": {
     "selectTenant": "选择租户",

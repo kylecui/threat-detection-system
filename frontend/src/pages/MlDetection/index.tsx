@@ -20,7 +20,7 @@ import TableCellText from '@/components/TableCellText';
 import { useScope } from '@/contexts/ScopeContext';
 import { useLatestRead } from '@/hooks/useLatestRead';
 import mlService from '@/services/ml';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import type {
   MlBufferStats,
   MlDataReadiness,
@@ -505,7 +505,7 @@ const MlDetectionPage = ({ customerId, tenantId }: {
             <dl className="tds-operate-definition-grid">
               <div>
                 <dt>{t('mlDetection.completedAt')}</dt>
-                <dd>{trainingStatus.completedAt}</dd>
+                <dd><DateTimeText value={trainingStatus.completedAt} /></dd>
               </div>
               <div>
                 <dt>{t('mlDetection.elapsed')}</dt>
@@ -732,8 +732,8 @@ const MlDetectionPage = ({ customerId, tenantId }: {
                 <div>
                   <dt>{t('mlDetection.driftLastCheck')}</dt>
                   <dd>
-                    {typeof driftLastCheck === 'string'
-                      ? formatDateTime(driftLastCheck)
+                    {typeof driftLastCheck === 'string' || typeof driftLastCheck === 'number'
+                      ? <DateTimeText value={driftLastCheck} />
                       : String(driftLastCheck)}
                   </dd>
                 </div>

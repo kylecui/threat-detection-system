@@ -38,7 +38,7 @@ describe("Device heartbeat history", () => {
     const view = render(<LastHeartbeatTime device={device} />);
     expect(screen.getByText(formatDateTime(receivedAt))).toHaveAttribute("title", expect.stringContaining(formatDateTime(sentAt)));
     view.rerender(<LastHeartbeatTime device={{ ...device, lastHeartbeatReceivedAt: undefined, lastHeartbeatSentAt: undefined }} />);
-    expect(screen.getByText(formatDateTime(device.lastHeartbeatAt))).not.toHaveAttribute("title");
+    expect(screen.getByText(formatDateTime(device.lastHeartbeatAt))).toHaveAttribute("title", "UTC: 2026-12-21 01:00:00Z");
   });
 
   it("loads heartbeat history first and marks silent modal refreshes as background", async () => {

@@ -1,5 +1,5 @@
 import HostMacLink from '@/components/HostMacLink';
-import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import { useLatestRead } from '@/hooks/useLatestRead';
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next';
 import type {
   Statistics,
   ThreatAssessment,
-  ChartDataPoint,
+  ThreatTrendPoint,
   TopAttacker,
   NonPortProtocolDistribution,
 } from '@/types';
@@ -27,7 +27,8 @@ import { useScope } from '@/contexts/ScopeContext';
 import EmptyState from '@/components/EmptyState';
 import type { PortDistributionDatum } from '@/components/ui/PortDistributionChart';
 import NetworkIdentifier from '@/components/NetworkIdentifier';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
+import { useTimezone } from '@/contexts/TimezoneContext';
 import { toTrendChartData } from './trend';
 import './overview.css';
 
@@ -49,6 +50,7 @@ const HOURS_MAP: Record<string, number> = {
 
 const Overview = () => {
   const { t } = useTranslation();
+  const { timezone } = useTimezone();
   const navigate = useNavigate();
   const {
     effectiveCustomerId: customerId,
@@ -60,7 +62,7 @@ const Overview = () => {
   const [loadError, setLoadError] = useState(false);
   const [generatedAt, setGeneratedAt] = useState<string>();
   const [statistics, setStatistics] = useState<Statistics | null>(null);
-  const [trendData, setTrendData] = useState<ChartDataPoint[]>([]);
+  const [trend, setTrend] = useState<{ points: ThreatTrendPoint[]; hours: number }>();
   const [portData, setPortData] = useState<PortDistributionDatum[]>([]);
   const [nonPortProtocols, setNonPortProtocols] = useState<
     NonPortProtocolDistribution[]
@@ -69,6 +71,10 @@ const Overview = () => {
   const [recentThreats, setRecentThreats] = useState<ThreatAssessment[]>([]);
   const [trendRange, setTrendRange] = useState<string>('24h');
   const [chartsReady, setChartsReady] = useState(false);
+  const trendData = useMemo(
+    () => toTrendChartData(trend?.points, trend?.hours ?? 24, t('overview.threatCount'), timezone),
+    [trend, t, timezone],
+  );
   const hasSummary = statistics !== null;
   const { start: startRead, cancel: cancelRead } = useLatestRead();
   const loadedScope = useRef<string>();
@@ -86,7 +92,7 @@ const Overview = () => {
       if (scopeChanged || (!customerId && !tenantId)) {
         setGeneratedAt(undefined);
         setStatistics(null);
-        setTrendData([]);
+        setTrend(undefined);
         setPortData([]);
         setNonPortProtocols([]);
         setTopAttackers([]);
@@ -115,9 +121,7 @@ const Overview = () => {
         setRecentThreats(recent || []);
         setLoadError(false);
 
-        setTrendData(
-          toTrendChartData(trend, hours, t('overview.threatCount')),
-        );
+        setTrend({ points: trend ?? [], hours });
 
         const formattedPorts = (ports || []).map((item) => {
           const port = Number(item.port);
@@ -230,48 +234,34 @@ const Overview = () => {
         ? t('overview.range7d')
         : t('overview.range30d');
 
-  const trendConfig = {
-    data: trendData,
-    xField: 'time',
-    yField: 'value',
-    smooth: false,
-    point: false,
-    color: '#168f83',
-    lineStyle: { lineWidth: 2 },
-    legend: false as const,
-    xAxis: {
-      title: null,
-      tickCount: 6,
-      tickLine: null,
-      line: { style: { stroke: 'var(--line-color)' } },
-      label: {
-        autoHide: true,
-        autoRotate: false,
-        formatter: (text: string) => {
-          if (trendData.length <= 6) return text;
-          const index = trendData.findIndex((item) => item.time === text);
-          const stride = Math.ceil(trendData.length / 6);
-          return index === 0 || index === trendData.length - 1 || index % stride === 0
-            ? text
-            : '';
+  const trendConfig = useMemo(() => {
+    const labels = new Map(trendData.map((point) => [point.instant, point.time]));
+    const stride = Math.max(1, Math.ceil(trendData.length / 6));
+    const visible = new Set(trendData.filter((_, index) =>
+      index === trendData.length - 1 || index % stride === 0).map((point) => point.instant));
+    return {
+      data: trendData,
+      xField: 'instant',
+      yField: 'value',
+      smooth: false,
+      point: false,
+      color: '#168f83',
+      lineStyle: { lineWidth: 2 },
+      legend: false as const,
+      tooltip: { title: 'time', items: [{ field: 'value', name: t('overview.threatCount') }] },
+      axis: {
+        x: {
+          title: false, tick: false, lineStroke: 'var(--line-color)',
+          labelAutoHide: true, labelAutoRotate: false, labelFill: 'var(--chart-axis)', labelFontSize: 11,
+          labelFormatter: (instant: string) => visible.has(instant) ? labels.get(instant) ?? '' : '',
         },
-        style: { fill: 'var(--chart-axis)', fontSize: 11 },
-      },
-    },
-    yAxis: {
-      title: null,
-      tickCount: 5,
-      grid: {
-        line: {
-          style: {
-            stroke: 'var(--chart-grid)',
-            lineDash: [3, 5],
-          },
+        y: {
+          title: false, tickCount: 5, grid: true, gridStroke: 'var(--line-color)',
+          gridLineDash: [3, 5], labelFill: 'var(--chart-axis)', labelFontSize: 11,
         },
       },
-      label: { style: { fill: 'var(--chart-axis)', fontSize: 11 } },
-    },
-  };
+    };
+  }, [trendData, t]);
 
   const levelPieConfig = {
     data: levelDistData,
@@ -298,7 +288,7 @@ const Overview = () => {
       title: t('overview.assessmentTime'),
       dataIndex: 'assessmentTime',
       key: 'assessmentTime',
-      render: (time: string) => formatDateTime(time),
+      render: (time: string) => <DateTimeText value={time} />,
       width: 180,
       align: 'center' as const,
     },
@@ -440,11 +430,9 @@ const Overview = () => {
       />
       <div className="tds-overview__toolbar-actions">
         {generatedAt ? (
-          <time dateTime={generatedAt} className="tds-overview__freshness">
-            {t('overview.lastUpdated', {
-              time: formatDateTime(generatedAt),
-            })}
-          </time>
+          <DateTimeText value={generatedAt} className="tds-overview__freshness">
+            {(time) => t('overview.lastUpdated', { time })}
+          </DateTimeText>
         ) : null}
         <Button
           loading={refreshing}
@@ -633,9 +621,7 @@ const Overview = () => {
                   <HostMacLink mac={threat.attackMac} customer={threat.customerId} />
                   {getThreatLevelTag(threat.threatLevel)}
                 </div>
-                <time dateTime={threat.assessmentTime}>
-                  {formatDateTime(threat.assessmentTime)}
-                </time>
+                <DateTimeText value={threat.assessmentTime} />
                 <dl>
                   <div>
                     <dt>{t('overview.detectionWindow')}</dt>

@@ -5,7 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { controlWriters } from '@/services/deviceControl';
 import { hosts, type HostAsset, type HostNote } from '@/services/hosts';
 import { ouiVendor } from '@/services/oui';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import { HostCustomerPicker } from './HostCustomerPicker';
 import { useHostCustomer } from './useHostCustomer';
 import AssetNoteDialog from './AssetNoteDialog';
@@ -73,7 +73,7 @@ export default function HostInventory() {
           { title:'资产名称', dataIndex:'assetName', render:(value?:string) => value || '—' },
           { title:'业务标签', dataIndex:'businessTag', render:(value?:string) => value || '—' },
           { title:'责任人', dataIndex:'ownerName', render:(value?:string) => value || '—' },
-          { title:'最近观测', dataIndex:'lastSeen', render:(value?:string) => value ? formatDateTime(value) : '—' },
+          { title:'最近观测', dataIndex:'lastSeen', render:(value?:string) => value ? <DateTimeText value={value} /> : '—' },
           ...(canWrite ? [{ title:'操作', key:'edit', render:(_:unknown,row:HostAsset) =>
             <Button type="link" onClick={() => {
               setNote({ kind:row.mac ? 'MAC' : 'IP', value:row.mac || row.ip,

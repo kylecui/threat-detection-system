@@ -5,12 +5,19 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/contexts/AuthContext';
 import { reports, reportWriters, type ReportKind, type ReportLocale, type ReportRow,
   type ReportSchedule, type ReportView } from '@/services/reports';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
+import { parseUtcDate } from '@/utils/formatDateTime';
 import { HostCustomerPicker } from '../HostInvestigation/HostCustomerPicker';
 import { useHostCustomer } from '../HostInvestigation/useHostCustomer';
 import './reports.css';
 
 function locale(language: string): ReportLocale { return language.startsWith('en') ? 'en-US' : 'zh-CN'; }
+
+function ReportPeriod({ value }: { value: string }) {
+  const [start, end, extra] = value.split(' — ');
+  if (extra !== undefined || !parseUtcDate(start) || !parseUtcDate(end)) return <>{value}</>;
+  return <><DateTimeText value={start} /> — <DateTimeText value={end} /></>;
+}
 
 export default function ReportCenter() {
   const { t, i18n } = useTranslation();
@@ -137,7 +144,7 @@ export default function ReportCenter() {
         locale={{ emptyText: t('reports.empty') }} columns={[
           { title: t('reports.type'), render: (_, row) => <Button type="link" onClick={() => selectReport(row.id)}>
             {t(`reports.kind.${row.kind}`)}{row.hostMac ? ` · ${row.hostMac}` : ''}</Button> },
-          { title: t('reports.created'), render: (_, row) => formatDateTime(row.createdAt) },
+          { title: t('reports.created'), render: (_, row) => <DateTimeText value={row.createdAt} /> },
           { title: t('reports.delivery'), render: (_, row) => <Tag color={row.deliveryState === 'SENT' ? 'success' : row.deliveryState === 'FAILED' ? 'error' : 'default'}>
             {t(`reports.state.${row.deliveryState}`)}</Tag> },
           { title: t('reports.export'), render: (_, row) => files(row.id) },
@@ -151,7 +158,7 @@ export default function ReportCenter() {
           const current = schedules.find(rule => rule.cadence === cadence);
           return <div className="tds-report-toolbar" key={cadence}>
             <strong>{t(`reports.kind.${cadence}`)}</strong>
-            <span>{current?.enabled ? formatDateTime(current.nextRunAt) : t('reports.inactive')}</span>
+            <span>{current?.enabled ? <DateTimeText value={current.nextRunAt} /> : t('reports.inactive')}</span>
             <Button disabled={loading} onClick={() => setSchedule({ cadence, enabled: current?.enabled ?? false,
               notify: current?.notify ?? false })}>{t('reports.configure')}</Button>
           </div>;
@@ -163,11 +170,13 @@ export default function ReportCenter() {
       {viewError && <Alert type="error" message={t('reports.loadFailed')} />}
       {!view && !viewError && <Skeleton active />}
       {view && <article className="tds-report-preview">
-        <strong>{view.document.scope}</strong><p>{view.document.period}</p><p>{view.document.summary}</p>
+        <strong>{view.document.scope}</strong><p><ReportPeriod value={view.document.period} /></p><p>{view.document.summary}</p>
         {view.narrative && <><h2>{t('reports.narrative')}</h2><p>{view.narrative}</p></>}
         {view.document.sections.map(section => <section key={section.name}><h2>{section.name}</h2>
           <div className="tds-report-table-scroll"><table><thead><tr>{section.columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
-            <tbody>{section.rows.map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
+            <tbody>{section.rows.map((row, index) => <tr key={index}>{row.map((value, cell) =>
+              <td key={cell}>{['Time', '时间'].includes(section.columns[cell]) && parseUtcDate(value)
+                ? <DateTimeText value={value} /> : value}</td>)}</tr>)}</tbody>
           </table></div></section>)}
       </article>}
     </Drawer>

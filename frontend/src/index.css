@@ -791,6 +791,49 @@ blockquote,
   font-weight: 700;
 }
 
+.tds-timezone-button.ant-btn {
+  flex: 0 0 auto;
+  height: 40px;
+  gap: 5px;
+  padding-inline: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tds-timezone-menu {
+  width: min(280px, calc(100vw - 44px));
+}
+
+.tds-timezone-menu__options {
+  max-height: min(310px, 48vh);
+  overflow: auto;
+}
+
+.tds-timezone-menu__options .ant-btn {
+  height: auto;
+  min-height: 32px;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: start;
+  padding-block: 5px;
+}
+
+.tds-timezone-menu__options .ant-btn[aria-pressed="true"] {
+  background: var(--surface-muted);
+  font-weight: 650;
+}
+
+.tds-timezone-menu form {
+  margin-top: 8px;
+}
+
+.tds-timezone-menu__error {
+  margin-top: 5px;
+  color: var(--ant-color-error, #d4380d);
+  font-size: 12px;
+}
+
 .tds-user-menu {
   display: flex;
   max-width: 220px;
@@ -2188,6 +2231,10 @@ html[data-theme="dark"] .tds-network-identifier--mac {
 
   .tds-header__actions {
     gap: 1px;
+  }
+
+  .tds-timezone-button.ant-btn {
+    height: 44px;
   }
 
   .tds-mobile-menu-button,

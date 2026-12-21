@@ -8,6 +8,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DeviceControlPanel from "../DeviceControlPanel";
+import DateTimeText from "../DateTimeText";
+import { TimezoneProvider } from "@/contexts/TimezoneContext";
+import { setTimezonePreference, TIMEZONE_STORAGE_KEY } from "@/utils/timezone";
 import {
   createUuidV4,
   deviceControl,
@@ -39,6 +42,7 @@ vi.mock("../PermissionGate", () => ({
 describe("device control execution feedback", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    localStorage.removeItem(TIMEZONE_STORAGE_KEY);
   });
 
   beforeEach(() => {
@@ -597,7 +601,7 @@ describe("device control execution feedback", () => {
     );
   });
 
-  it("preserves unsaved YAML when refreshing the same durable report", async () => {
+  it("preserves unsaved YAML when changing time zone and refreshing the same durable report", async () => {
     vi.mocked(deviceControl.history).mockResolvedValue([
       {
         requestId: "read-1",
@@ -612,10 +616,18 @@ describe("device control execution feedback", () => {
         },
       },
     ]);
-    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    localStorage.setItem(TIMEZONE_STORAGE_KEY, "UTC");
+    render(<TimezoneProvider>
+      <DateTimeText value="2026-12-21T07:00:00Z" />
+      <DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />
+    </TimezoneProvider>);
     const editor = await screen.findByLabelText("完整YAML配置");
     await waitFor(() => expect(editor).toHaveValue("initial: true"));
     fireEvent.change(editor, { target: { value: "local: unsaved" } });
+    act(() => { setTimezonePreference("Asia/Shanghai"); });
+    expect(screen.getByText("2026-12-21 15:00:00")).toBeInTheDocument();
+    expect(screen.getByLabelText("完整YAML配置")).toBe(editor);
+    expect(editor).toHaveValue("local: unsaved");
     fireEvent.click(screen.getByText("刷新结果"));
     await waitFor(() => expect(deviceControl.history).toHaveBeenCalledTimes(2));
     expect(editor).toHaveValue("local: unsaved");

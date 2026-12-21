@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import ControlJsonPreview from "./ControlJsonPreview";
 import {
   Alert,
   Button,
@@ -726,9 +727,7 @@ export default function DeviceControlPanel({
             label: "配置锁",
             children: (
               <Space direction="vertical" style={{ width: "100%" }}>
-                <pre style={{ whiteSpace: "pre-wrap" }}>
-                  {JSON.stringify(latest("lock.read") || {}, null, 2)}
-                </pre>
+                <ControlJsonPreview value={latest("lock.read") || {}} />
                 <Input
                   aria-label="锁变更原因"
                   placeholder="填写变更原因"
@@ -833,9 +832,7 @@ export default function DeviceControlPanel({
                               将收到隔离处置命令，可能中断目标网络访问。候选批次{" "}
                               {batch}。
                             </p>
-                            <pre style={{ whiteSpace: "pre-wrap" }}>
-                              {JSON.stringify(selectedCandidate, null, 2)}
-                            </pre>
+                            <ControlJsonPreview value={selectedCandidate} />
                           </div>
                         ),
                         okText: "确认审批",
@@ -1001,16 +998,7 @@ export default function DeviceControlPanel({
         ]}
         expandable={{
           expandedRowRender: (row) => (
-            <pre
-              style={{
-                maxHeight: 320,
-                overflow: "auto",
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-              }}
-            >
-              {JSON.stringify(row.result || {}, null, 2)}
-            </pre>
+            <ControlJsonPreview value={row.result || {}} style={{ maxHeight: 320, overflow: "auto" }} />
           ),
         }}
       />

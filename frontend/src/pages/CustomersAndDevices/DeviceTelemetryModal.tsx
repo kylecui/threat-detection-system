@@ -1,15 +1,17 @@
-import { Alert, Button, Descriptions, message, Modal, Steps, Table, Tabs } from "antd";
+import { Alert, Button, Descriptions, message, Modal, Space, Steps, Table, Tabs } from "antd";
 import type { TableColumnsType } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import dayjs from "dayjs";
+import DateTimeText from "@/components/DateTimeText";
+import TimezoneSwitcher from "@/components/TimezoneSwitcher";
+import { useTimezone } from "@/contexts/TimezoneContext";
 import NetworkIdentifier from "@/components/NetworkIdentifier";
 import SemanticStatusTag, { type SemanticStatusTone } from "@/components/SemanticStatusTag";
 import { useResponsiveScrollX } from "@/components/tableScroll";
 import { useLatestRead } from "@/hooks/useLatestRead";
 import customerService from "@/services/customer";
 import type { Device, DeviceAttackEvent, DeviceHeartbeat } from "@/types";
-import { formatDateTime, formatDateTimeMinute } from "@/utils/formatDateTime";
+import { formatDateTime, formatUtcTitle, parseUtcDate } from "@/utils/formatDateTime";
 
 const PAGE_SIZE = 20;
 const REFRESH_INTERVAL = 15_000;
@@ -35,11 +37,12 @@ export function DeviceStateTag({ state, kind = "heartbeat" }: {
 
 export function LastHeartbeatTime({ device }: { device: Device }) {
   const { t } = useTranslation();
+  const { timezone } = useTimezone();
   const sentAt = device.lastHeartbeatSentAt;
+  const sendTitle = formatUtcTitle(sentAt);
   return (
-    <span title={sentAt ? `${t("customersDevices.heartbeatSentAt")} ${formatDateTime(sentAt)}` : undefined}>
-      {formatDateTime(device.lastHeartbeatReceivedAt || device.lastHeartbeatAt)}
-    </span>
+    <DateTimeText value={device.lastHeartbeatReceivedAt || device.lastHeartbeatAt}
+      extraTitle={sendTitle ? `${t("customersDevices.heartbeatSentAt")} ${formatDateTime(sentAt, timezone)} (${sendTitle})` : undefined} />
   );
 }
 
@@ -56,9 +59,8 @@ function newestTimestamp(
   values: Array<string | undefined>,
 ): string | undefined {
   return values.reduce<string | undefined>((latest, value) => {
-    if (!value || !dayjs(value).isValid()) return latest;
-    if (!latest || dayjs(value).isAfter(dayjs(latest))) return value;
-    return latest;
+    const timestamp = parseUtcDate(value)?.getTime();
+    return timestamp !== undefined && timestamp > (parseUtcDate(latest)?.getTime() ?? -Infinity) ? value : latest;
   }, undefined);
 }
 
@@ -85,34 +87,27 @@ function reconcileDeviceTelemetry(
     device.lastIngestedAt,
     eventIngestedAt,
   ]);
-  const dayAgo = dayjs().subtract(24, "hour");
+  const now = Date.now();
+  const dayAgo = now - 86_400_000;
   const recentEventsOnPage = events.filter((event) => {
     const timestamp = event.receivedAt || event.eventTimestamp;
-    return Boolean(
-      timestamp &&
-        dayjs(timestamp).isValid() &&
-        dayjs(timestamp).isAfter(dayAgo),
-    );
+    return (parseUtcDate(timestamp)?.getTime() ?? -Infinity) > dayAgo;
   }).length;
 
   let pipelineState = device.pipelineState;
-  if (device.isActive !== false && lastAttackAt) {
-    if (
-      device.lastThreatAt &&
-      !dayjs(device.lastThreatAt).isBefore(dayjs(lastAttackAt))
-    ) {
+  const attackTime = parseUtcDate(lastAttackAt)?.getTime();
+  if (device.isActive !== false && attackTime !== undefined) {
+    if ((parseUtcDate(device.lastThreatAt)?.getTime() ?? -Infinity) >= attackTime) {
       pipelineState = "PROCESSED";
-    } else if (dayjs(lastAttackAt).isBefore(dayjs().subtract(10, "minute"))) {
+    } else if (attackTime < now - 600_000) {
       pipelineState = "PROCESSING_DELAY";
     } else {
       pipelineState = "RECEIVING";
     }
   }
   const dataActiveWindowSeconds = device.heartbeatDelayedAfterSeconds || 2100;
-  const hasRecentData = Boolean(
-    lastIngestedAt &&
-      dayjs().diff(dayjs(lastIngestedAt), "second") <= dataActiveWindowSeconds,
-  );
+  const hasRecentData = Math.trunc((now - (parseUtcDate(lastIngestedAt)?.getTime() ?? -Infinity)) / 1000)
+    <= dataActiveWindowSeconds;
 
   return {
     ...device,
@@ -220,7 +215,7 @@ export default function DeviceTelemetryModal({
       dataIndex: "eventTimestamp",
       width: 180,
       ellipsis: true,
-      render: (value?: string) => formatDateTime(value),
+      render: (value?: string) => <DateTimeText value={value} />,
     },
     {
       title: "MAC",
@@ -263,7 +258,7 @@ export default function DeviceTelemetryModal({
       width: 180,
       ellipsis: true,
       responsive: ["lg"],
-      render: (value?: string) => formatDateTime(value),
+      render: (value?: string) => <DateTimeText value={value} />,
     },
   ];
 
@@ -272,13 +267,13 @@ export default function DeviceTelemetryModal({
       title: t("customersDevices.heartbeatSentAt"),
       dataIndex: "sentAt",
       width: 180,
-      render: (value, row) => <span title={row.rawTime || undefined}>{formatDateTime(value)}</span>,
+      render: (value, row) => <DateTimeText value={value} extraTitle={row.rawTime || undefined} />,
     },
     {
       title: t("customersDevices.heartbeatReceivedAt"),
       dataIndex: "receivedAt",
       width: 180,
-      render: (value) => formatDateTime(value),
+      render: (value) => <DateTimeText value={value} />,
     },
     { title: t("customersDevices.heartbeatProtocol"), dataIndex: "protocol", width: 110 },
     { title: t("customersDevices.heartbeatSentries"), dataIndex: "sentryCount", width: 124,
@@ -294,7 +289,7 @@ export default function DeviceTelemetryModal({
       title={t("customersDevices.dataFlowTitle", { serial: devSerial })}
       open
       onCancel={onClose}
-      footer={<Button onClick={onClose}>{t("common.close")}</Button>}
+      footer={<Space><TimezoneSwitcher withinOverlay /><Button onClick={onClose}>{t("common.close")}</Button></Space>}
       width={960}
       zIndex={1300}
     >
@@ -352,31 +347,25 @@ export default function DeviceTelemetryModal({
           <DeviceStateTag state={currentDevice.pipelineState} kind="pipeline" />
         </Descriptions.Item>
         <Descriptions.Item label={t("customersDevices.lastHeartbeatSentAt")}>
-          {formatDateTime(currentDevice.lastHeartbeatSentAt)}
+          <DateTimeText value={currentDevice.lastHeartbeatSentAt} />
         </Descriptions.Item>
         <Descriptions.Item label={t("customersDevices.lastHeartbeatReceivedAt")}>
-          {formatDateTime(currentDevice.lastHeartbeatReceivedAt || currentDevice.lastHeartbeatAt)}
+          <DateTimeText value={currentDevice.lastHeartbeatReceivedAt || currentDevice.lastHeartbeatAt} />
         </Descriptions.Item>
         <Descriptions.Item label={t("customersDevices.lastAttackAt")}>
-          {formatDateTime(currentDevice.lastAttackAt)}
+          <DateTimeText value={currentDevice.lastAttackAt} />
         </Descriptions.Item>
         <Descriptions.Item label={t("customersDevices.attackEvents24h")}>
           {currentDevice.attackEvents24h ?? 0}
         </Descriptions.Item>
         <Descriptions.Item label={t("common.createdAt")}>
-          {currentDevice.createdAt
-            ? formatDateTimeMinute(
-                typeof currentDevice.createdAt === "number"
-                  ? currentDevice.createdAt * 1000
-                  : currentDevice.createdAt,
-              )
-            : "-"}
+          <DateTimeText value={currentDevice.createdAt} precision="minute" />
         </Descriptions.Item>
         <Descriptions.Item
           label={t("customersDevices.lastThreatAt")}
           span="filled"
         >
-          {formatDateTime(currentDevice.lastThreatAt)}
+          <DateTimeText value={currentDevice.lastThreatAt} />
         </Descriptions.Item>
         <Descriptions.Item
           label={t("customersDevices.heartbeatPolicy")}

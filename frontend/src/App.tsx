@@ -61,6 +61,7 @@ import {
 import { AuthProvider, useAuth, type AppRole } from "./contexts/AuthContext";
 import { ScopeProvider, useScope } from "./contexts/ScopeContext";
 import { useTheme } from "./contexts/ThemeContext";
+import TimezoneSwitcher from "./components/TimezoneSwitcher";
 import { createAppTheme } from "./theme/appTheme";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -1027,6 +1028,7 @@ function AppLayout() {
                   </span>
                 </Button>
               </Tooltip>
+              <TimezoneSwitcher />
               <Tooltip title={t("app.switchLanguage")}>
                 <Button
                   type="text"

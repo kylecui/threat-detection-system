@@ -9,15 +9,21 @@ export const DAY_LABEL_THRESHOLD_HOURS = 48;
  * (`timestamp`/`count`, backend `TrendDataPoint`) to the chart model
  * (`time`/`value`). Nothing else may read API trend fields for charts.
  */
+export interface TrendChartPoint extends ChartDataPoint {
+  instant: string;
+}
+
 export function toTrendChartData(
   points: readonly ThreatTrendPoint[] | null | undefined,
   hours: number,
   category: string,
-): ChartDataPoint[] {
+  timezone?: string,
+): TrendChartPoint[] {
   const formatLabel =
     hours > DAY_LABEL_THRESHOLD_HOURS ? formatMonthDay : formatHourMinute;
   return (points ?? []).map((point) => ({
-    time: formatLabel(point.timestamp),
+    instant: point.timestamp,
+    time: formatLabel(point.timestamp, timezone),
     value: point.count,
     category,
   }));

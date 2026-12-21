@@ -45,7 +45,8 @@ import { useScope } from "@/contexts/ScopeContext";
 import PermissionGate from "@/components/PermissionGate";
 import DeviceControlPanel from "@/components/DeviceControlPanel";
 import DeviceTelemetryModal, { DeviceStateTag, LastHeartbeatTime } from "./DeviceTelemetryModal";
-import { formatDateTime, formatDateTimeMinute } from "@/utils/formatDateTime";
+import DateTimeText from "@/components/DateTimeText";
+import TimezoneSwitcher from "@/components/TimezoneSwitcher";
 import useSubmitGuard from "@/hooks/useSubmitGuard";
 import "../governance.css";
 import NetworkIdentifier from "@/components/NetworkIdentifier";
@@ -466,14 +467,7 @@ const CustomersTab = () => {
       dataIndex: "createdAt",
       width: 170,
       search: false,
-      render: (_, record) =>
-        record.createdAt
-          ? formatDateTimeMinute(
-              typeof record.createdAt === "number"
-                ? record.createdAt * 1000
-                : record.createdAt,
-            )
-          : "-",
+      render: (_, record) => <DateTimeText value={record.createdAt} precision="minute" />,
     },
     {
       title: t("common.actions"),
@@ -597,7 +591,7 @@ const CustomersTab = () => {
       key: "lastIngestedAt",
       width: 180,
       responsive: ["xl"],
-      render: (value?: string) => formatDateTime(value),
+      render: (value?: string) => <DateTimeText value={value} />,
     },
     {
       title: t("common.actions"),
@@ -1281,7 +1275,7 @@ export const DevicesTab = () => {
       valueType: "dateTime",
       search: false,
       sorter: true,
-      render: (_, record) => formatDateTimeMinute(record.createdAt),
+      render: (_, record) => <DateTimeText value={record.createdAt} precision="minute" />,
     },
     {
       title: t("common.actions"),
@@ -1329,7 +1323,8 @@ export const DevicesTab = () => {
           onClose={() => setTelemetryDevice(null)}
         />
       )}
-      <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)} width="min(960px, 100vw)" destroyOnClose onClose={() => setControlDevice(null)}>
+      <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)}
+        extra={<TimezoneSwitcher withinOverlay />} width="min(960px, 100vw)" destroyOnClose onClose={() => setControlDevice(null)}>
         {controlDevice && customerId && <DeviceControlPanel key={`${customerId}:${controlDevice.devSerial}`} customerId={customerId} devSerial={controlDevice.devSerial} />}
       </Drawer>
       <Card className="tds-governance-context" size="small">

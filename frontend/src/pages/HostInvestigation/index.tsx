@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { controlWriters } from '@/services/deviceControl';
 import { hosts, type HostEntity } from '@/services/hosts';
 import { ouiVendor } from '@/services/oui';
-import { formatDateTime } from '@/utils/formatDateTime';
+import DateTimeText from '@/components/DateTimeText';
 import { reports } from '@/services/reports';
 import AssetNoteDialog from './AssetNoteDialog';
 import { HostCustomerPicker } from './HostCustomerPicker';
@@ -164,7 +164,7 @@ export default function HostInvestigation({ hostMac, hostCustomer }: { hostMac?:
           <h2>攻击故事线</h2>
           {result.events.length ? <ol className="tds-host-timeline">{result.events.map(event => (
             <li key={event.eventId}>
-              <time dateTime={event.occurredAt}>{formatDateTime(event.occurredAt)}</time>
+              <DateTimeText value={event.occurredAt} />
               <div>
                 <strong>{EVENT_LABELS[event.eventType] || event.eventType}</strong>
                 {' '}{event.severity !== 'INFO' && <Tag color={event.severity === 'CRITICAL' ? 'red' : 'orange'}>{event.severity}</Tag>}
