@@ -17,6 +17,8 @@ public class LoginResponse {
     private String token;
     private String refreshToken;
     private long expiresIn;
+    private Long idleTimeoutSeconds;
+    private Long absoluteTimeoutSeconds;
     private UserInfo user;
 
     @Data

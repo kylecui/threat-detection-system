@@ -141,14 +141,14 @@ export default function DeviceControlPanel({
   const retry = useRef<{ fingerprint: string; key: string }>();
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       const requestScope = scopeKey;
       const requestEpoch = contextEpoch.current;
       const requestSeq = ++loadSeq.current;
       try {
         const [status, history] = await Promise.all([
-          deviceControl.readiness(customerId, devSerial, signal),
-          deviceControl.history(customerId, devSerial, signal),
+          deviceControl.readiness(customerId, devSerial, signal, background),
+          deviceControl.history(customerId, devSerial, signal, background),
         ]);
         if (
           signal?.aborted ||
@@ -265,7 +265,7 @@ export default function DeviceControlPanel({
     const abort = new AbortController();
     void load(abort.signal);
     const timer = window.setInterval(() => {
-      void load(abort.signal);
+      void load(abort.signal, true);
     }, 3000);
     return () => {
       mounted.current = false;
@@ -301,6 +301,7 @@ export default function DeviceControlPanel({
             devSerial,
             cursor,
             abort.signal,
+            true,
           );
           if (abort.signal.aborted || scope.current !== scopeKey) return;
           const initial = cursor === undefined;
@@ -311,7 +312,7 @@ export default function DeviceControlPanel({
           ).find((event) => event.eventType === "device.presence");
           if (latestPresence) setPresence(latestPresence);
           if (!initial) {
-            if (types.has("task.terminal")) void load(abort.signal);
+            if (types.has("task.terminal")) void load(abort.signal, true);
             if (types.has("violation.created")) setNewViolation(true);
             const reads = [
               ...(types.has("config.reported") ? ["config.read"] : []),
@@ -335,12 +336,13 @@ export default function DeviceControlPanel({
     };
     const connect = async () => {
       try {
-        await deviceControl.subscribeEvents(
+        const retryable = await deviceControl.subscribeEvents(
           customerId,
           devSerial,
           refreshEvents,
           abort.signal,
         );
+        if (retryable === false) return;
       } catch {
         /* Cursor polling also works when streaming is unavailable. */
       }
@@ -358,7 +360,7 @@ export default function DeviceControlPanel({
   }, [enabled, customerId, devSerial, scopeKey, load]);
 
   const run = useCallback(
-    async (action: string, params: Record<string, unknown> = {}) => {
+    async (action: string, params: Record<string, unknown> = {}, background = false) => {
       if (
         busyRef.current ||
         !mounted.current ||
@@ -381,12 +383,14 @@ export default function DeviceControlPanel({
         const fingerprint = JSON.stringify({ action, params });
         if (retry.current?.fingerprint !== fingerprint)
           retry.current = { fingerprint, key: createUuidV4() };
+        const requestOptions: [AbortSignal?, boolean?] = background ? [undefined, true] : [];
         const accepted = await deviceControl.submit(
           customerId,
           devSerial,
           action,
           params,
           retry.current.key,
+          ...requestOptions,
         );
         if (
           !mounted.current ||
@@ -396,7 +400,7 @@ export default function DeviceControlPanel({
           return;
         snapshots.current.set(accepted.requestId, submitted);
         retry.current = undefined;
-        await load();
+        await load(undefined, background);
       } catch {
         if (
           mounted.current &&
@@ -426,7 +430,7 @@ export default function DeviceControlPanel({
       if (busyRef.current) return;
       setEventReads((items) => items.filter((action) => action !== next));
       // A fresh read can update observed state. The load handler preserves a dirty draft.
-      void run(next);
+      void run(next, {}, true);
     } else {
       setEventReads([]);
     }

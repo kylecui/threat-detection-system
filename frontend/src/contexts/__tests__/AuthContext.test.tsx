@@ -3,7 +3,8 @@ import { act, renderHook } from '@testing-library/react';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuthProvider, useAuth, type AuthUser } from '@/contexts/AuthContext';
-import { resetSessionRedirectGuardForTests } from '@/services/session';
+import { recordUserActivity, resetSessionRedirectGuardForTests } from '@/services/session';
+import api from '@/services/api';
 
 function wrapper({ children }: { children: ReactNode }) {
   return <AuthProvider>{children}</AuthProvider>;
@@ -22,6 +23,8 @@ function seedSession(refreshToken = 'old-refresh') {
   localStorage.setItem('token', tokenFor(start));
   localStorage.setItem('refreshToken', refreshToken);
   localStorage.setItem('user', JSON.stringify(user));
+  localStorage.setItem('tds_last_activity_at', String(start));
+  localStorage.setItem('tds_idle_timeout_ms', String(hour * 2));
 }
 
 describe('AuthContext', () => {
@@ -29,10 +32,13 @@ describe('AuthContext', () => {
     localStorage.clear();
     resetSessionRedirectGuardForTests();
     vi.restoreAllMocks();
+    vi.spyOn(api, 'post').mockResolvedValue({ status: 204 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   test('login stores token and user in localStorage', () => {
@@ -144,6 +150,10 @@ describe('AuthContext', () => {
 
     await act(() => vi.advanceTimersByTimeAsync(hour - lead - 1));
     expect(post).not.toHaveBeenCalled();
+    act(() => {
+      recordUserActivity();
+      window.dispatchEvent(new Event('focus'));
+    });
     await act(() => vi.advanceTimersByTimeAsync(1));
 
     expect(post).toHaveBeenCalledOnce();
@@ -164,6 +174,8 @@ describe('AuthContext', () => {
     });
     const { result } = renderHook(() => useAuth(), { wrapper });
 
+    vi.setSystemTime(start + hour / 2);
+    act(() => { recordUserActivity(); });
     vi.setSystemTime(wake);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     await act(async () => {
@@ -176,7 +188,78 @@ describe('AuthContext', () => {
     expect(result.current.token).toBe(recovered);
   });
 
+  test('an idle wake clears tokens before attempting a refresh', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    seedSession();
+    localStorage.setItem('tds_idle_timeout_ms', '60000');
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({});
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    vi.setSystemTime(start + 60_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(localStorage.getItem('tds_last_activity_at')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('mounting an expired session never renders authenticated state', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start + 60_000);
+    seedSession();
+    localStorage.setItem('tds_idle_timeout_ms', '60000');
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({});
+    const observed: boolean[] = [];
+    renderHook(() => { observed.push(useAuth().isAuthenticated); }, { wrapper });
+    expect(observed).not.toContain(true);
+    expect(localStorage.getItem('token')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('closing an idle session rechecks activity from another tab', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    seedSession();
+    localStorage.setItem('tds_idle_timeout_ms', '60000');
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    act(() => {
+      localStorage.setItem('tds_last_activity_at', String(start + 40_000));
+      window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage, key: 'tds_last_activity_at' }));
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(result.current.isAuthenticated).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(result.current.isAuthenticated).toBe(false);
+  });
+
+  test('a running tab with no post-login interaction does not proactively refresh', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    seedSession();
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({});
+    renderHook(() => useAuth(), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(hour));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('sends a throttled keepalive for activity without a business request', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    seedSession();
+    renderHook(() => useAuth(), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(119_999));
+    expect(api.post).not.toHaveBeenCalled();
+    act(() => { recordUserActivity(); });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/api/v1/auth/keepalive', undefined, { suppressGlobalError: true });
+  });
+
   test('updates from another tab and clears React state when its session ends', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
     seedSession();
     const { result } = renderHook(() => useAuth(), { wrapper });
     const previousUser = result.current.user;

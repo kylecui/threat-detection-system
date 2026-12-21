@@ -4,9 +4,13 @@ import i18n from '@/i18n';
 import { clearReadCache } from './readCache';
 import {
   API_BASE_URL,
+  ensureActiveSession,
   expireCurrentSession,
+  getLastActivityAt,
   getSessionCredentials,
   isAuthenticationFailure,
+  isIdleSessionFailure,
+  noteServerTouch,
   refreshAccessToken,
 } from '@/services/session';
 
@@ -19,6 +23,7 @@ declare module 'axios' {
     suppressGlobalError?: boolean;
     maxRetries?: number;
     skipScope?: boolean;
+    background?: boolean;
   }
 }
 
@@ -26,11 +31,12 @@ type RetryConfig = InternalAxiosRequestConfig & {
   _readStartedAt?: number;
   _retried?: boolean;
   _authRetried?: boolean;
+  _authSentAt?: number;
   _authSession?: Pick<ReturnType<typeof getSessionCredentials>, 'id' | 'token'>;
 };
 
 function isSessionEndpoint(url = ''): boolean {
-  return /\/auth\/(login|refresh)\/?$/.test(url.split(/[?#]/, 1)[0]);
+  return /\/auth\/(login|refresh|logout|bootstrap(?:\/status)?)\/?$/.test(url.split(/[?#]/, 1)[0]);
 }
 
 function snakeToCamel(str: string): string {
@@ -115,8 +121,13 @@ apiClient.interceptors.request.use(
         throw new axios.CanceledError();
       }
       if (config._authRetried && !current.token) throw new axios.CanceledError();
+      if (current.token && !ensureActiveSession()) throw new axios.CanceledError();
       config._authSession = current;
+      config._authSentAt = Date.now();
       if (current.token) config.headers.set('Authorization', `Bearer ${current.token}`);
+      if (config.background || (config.method?.toUpperCase() === 'GET' && Date.now() - getLastActivityAt() > 60_000)) {
+        config.headers.set('X-TDS-Background', '1');
+      }
       // Retry the already prepared request, including its original customer scope.
       if (config._authRetried) return config;
     }
@@ -168,7 +179,12 @@ apiClient.interceptors.request.use(
  */
 apiClient.interceptors.response.use(
   (response) => {
-    if (/^(post|put|patch|delete)$/i.test(response.config?.method ?? '')) {
+    const config = response.config as RetryConfig;
+    const background = config.headers.get('X-TDS-Background');
+    if (config._authSession && background !== '1' && background !== 'true') {
+      noteServerTouch(config._authSession, config._authSentAt);
+    }
+    if (/^(post|put|patch|delete)$/i.test(config.method ?? '') && !config.url?.endsWith('/auth/keepalive')) {
       clearReadCache();
     }
     if (response.data && typeof response.data === 'object' && response.config.responseType !== 'blob'
@@ -203,6 +219,10 @@ apiClient.interceptors.response.use(
     const requestSession = retryConfig?._authSession;
     if (retryConfig && requestSession?.token && !isSessionEndpoint(retryConfig.url)
         && isAuthenticationFailure(status, error.response?.data)) {
+      if (isIdleSessionFailure(error.response?.data)) {
+        expireCurrentSession(requestSession, 'idle_timeout');
+        throw error;
+      }
       if (retryConfig._authRetried) {
         expireCurrentSession(requestSession);
         throw error;

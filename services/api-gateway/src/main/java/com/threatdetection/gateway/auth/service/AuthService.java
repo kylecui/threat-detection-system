@@ -8,6 +8,10 @@ import com.threatdetection.gateway.auth.entity.AuthUser;
 import com.threatdetection.gateway.auth.repository.AuthRoleRepository;
 import com.threatdetection.gateway.auth.repository.AuthUserRepository;
 import com.threatdetection.gateway.auth.validation.PasswordPolicy;
+import com.threatdetection.gateway.auth.service.AuthSessionService.Session;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionIdentity;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -32,6 +36,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final DatabaseClient databaseClient;
     private final AccountLifecycleService accountLifecycleService;
+    private final AuthSessionService sessions;
 
     public Mono<Boolean> needsBootstrap() {
         return userRepository.count().map(count -> count == 0L);
@@ -99,19 +104,45 @@ public class AuthService {
                         log.warn("Login failed for user: {}", request.getUsername());
                         return Mono.error(new RuntimeException("Invalid credentials"));
                     }
-                    return requireOperationalAccount(user).flatMap(this::buildLoginResponse);
+                    return requireOperationalAccount(user)
+                            .flatMap(active -> sessions.create(active.getId(), active.getUsername())
+                                    .flatMap(session -> buildLoginResponse(active, session)));
                 });
     }
 
     public Mono<LoginResponse> refreshToken(String refreshToken) {
-        if (!jwtTokenProvider.validateToken(refreshToken)) {
-            return Mono.error(new RuntimeException("Invalid refresh token"));
+        return Mono.defer(() -> {
+            Claims claims = jwtTokenProvider.parseToken(refreshToken);
+            SessionIdentity identity = AuthSessionService.identityFrom(claims);
+            if (identity == null || !"refresh".equals(claims.get("type"))) {
+                return Mono.error(AuthSessionService.expired());
+            }
+            return sessions.check(identity, false)
+                    .flatMap(session -> userRepository.findById(identity.userId())
+                            .filter(user -> identity.username().equals(user.getUsername()))
+                            .switchIfEmpty(Mono.error(AuthSessionService.expired()))
+                            .flatMap(this::requireOperationalAccount)
+                            .flatMap(user -> buildLoginResponse(user, session)));
+        }).onErrorMap(error -> error instanceof JwtException || error instanceof IllegalArgumentException,
+                error -> AuthSessionService.expired());
+    }
+
+    public Mono<Void> logout(String bearer, String refreshToken) {
+        return Mono.defer(() -> {
+            SessionIdentity identity = revocableIdentity(bearer, "access");
+            if (identity == null) identity = revocableIdentity(refreshToken, "refresh");
+            return identity == null ? Mono.empty() : sessions.revoke(identity);
+        });
+    }
+
+    private SessionIdentity revocableIdentity(String token, String type) {
+        if (token == null || token.isBlank()) return null;
+        try {
+            Claims claims = jwtTokenProvider.parseForRevocation(token);
+            return type.equals(claims.get("type")) ? AuthSessionService.identityFrom(claims) : null;
+        } catch (JwtException | IllegalArgumentException ignored) {
+            return null;
         }
-        String username = jwtTokenProvider.getUsernameFromToken(refreshToken);
-        return userRepository.findByUsername(username)
-                .switchIfEmpty(Mono.error(new RuntimeException("User not found")))
-                .flatMap(this::requireOperationalAccount)
-                .flatMap(this::buildLoginResponse);
     }
 
     public Mono<LoginResponse.UserInfo> getUserInfo(String username) {
@@ -131,15 +162,16 @@ public class AuthService {
                                 .build()));
     }
 
-    private Mono<LoginResponse> buildLoginResponse(AuthUser user) {
+    private Mono<LoginResponse> buildLoginResponse(AuthUser user, Session session) {
         return roleRepository.findRolesByUserId(user.getId())
                 .map(AuthRole::getName)
                 .collectList()
                 .map(roles -> {
+                    long now = System.currentTimeMillis();
                     String token = jwtTokenProvider.generateToken(
                             user.getId(), user.getUsername(), user.getCustomerId(),
-                            user.getTenantId(), roles);
-                    String refreshToken = jwtTokenProvider.generateRefreshToken(user.getUsername());
+                            user.getTenantId(), roles, session, now);
+                    String refreshToken = jwtTokenProvider.generateRefreshToken(user.getId(), user.getUsername(), session, now);
 
                     log.info("Login successful: user={}, roles={}, customerId={}, tenantId={}",
                             user.getUsername(), roles, user.getCustomerId(), user.getTenantId());
@@ -147,7 +179,9 @@ public class AuthService {
                     return LoginResponse.builder()
                             .token(token)
                             .refreshToken(refreshToken)
-                            .expiresIn(jwtTokenProvider.getExpirationMs() / 1000)
+                            .expiresIn(Math.min(jwtTokenProvider.getExpirationMs(), session.absoluteExpiresAt() - now) / 1000)
+                            .idleTimeoutSeconds(sessions.idleTimeoutSeconds())
+                            .absoluteTimeoutSeconds(sessions.absoluteTimeoutSeconds())
                             .user(LoginResponse.UserInfo.builder()
                                     .id(user.getId())
                                     .username(user.getUsername())

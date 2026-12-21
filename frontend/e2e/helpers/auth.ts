@@ -69,6 +69,7 @@ export async function setAuthState(
   role: E2ERole,
   overrides?: Partial<E2EAuthUser>,
   language: "zh-CN" | "en-US" = "en-US",
+  idleTimeoutMs = 1_800_000,
 ): Promise<E2EAuthUser> {
   await stubApiAvailability(page);
   const user = buildUser(role, overrides);
@@ -76,7 +77,17 @@ export async function setAuthState(
   const refreshToken = `mock-refresh-${role.toLowerCase()}`;
 
   await page.addInitScript(
-    ({ authToken, authRefreshToken, authUser, preferredLanguage }) => {
+    ({ authToken, authRefreshToken, authUser, preferredLanguage, idleMs }) => {
+      if (location.origin === "null") return;
+      // Seed once per test tab so reloads exercise the persisted session.
+      const seedKey = `tds-e2e-auth-seeded-${authToken}`;
+      if (sessionStorage.getItem(seedKey)) return;
+      sessionStorage.setItem(seedKey, "1");
+      const now = Date.now();
+      localStorage.setItem("tds_session_id", authToken);
+      localStorage.setItem("tds_last_activity_at", String(now));
+      localStorage.setItem("tds_idle_timeout_ms", String(idleMs));
+      localStorage.setItem("tds_session_absolute_exp_at", String(now + 86_400_000));
       localStorage.setItem("token", authToken);
       localStorage.setItem("refreshToken", authRefreshToken);
       localStorage.setItem("user", JSON.stringify(authUser));
@@ -103,6 +114,7 @@ export async function setAuthState(
       authRefreshToken: refreshToken,
       authUser: user,
       preferredLanguage: language,
+      idleMs: idleTimeoutMs,
     },
   );
 
@@ -120,8 +132,8 @@ export async function setTheme(page: Page, theme: E2ETheme): Promise<void> {
 
 export async function clearAuthState(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("refreshToken");
+    for (const key of ["token", "refreshToken", "tds_session_id", "tds_last_activity_at",
+      "tds_idle_timeout_ms", "tds_session_absolute_exp_at"]) localStorage.removeItem(key);
     localStorage.removeItem("user");
     localStorage.removeItem("customer_id");
     localStorage.removeItem("tenant_id");

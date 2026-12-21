@@ -16,6 +16,7 @@ import java.security.Key;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * JWT Token provider — sign, validate, parse
@@ -27,8 +28,8 @@ public class JwtTokenProvider {
     @Value("${jwt.secret:defaultSecretKeyThatShouldBeChangedInProduction1234567890}")
     private String secret;
 
-    @Value("${jwt.expiration-ms:3600000}")
-    private long expirationMs;         // 1 hour
+    @Value("${jwt.expiration-ms:1800000}")
+    private long expirationMs;
 
     @Value("${jwt.refresh-expiration-ms:86400000}")
     private long refreshExpirationMs;  // 24 hours
@@ -47,36 +48,42 @@ public class JwtTokenProvider {
         this.signingKey = Keys.hmacShaKeyFor(keyBytes);
     }
 
-    public String generateToken(Long userId, String username, String customerId, Long tenantId, List<String> roles) {
-        Date now = new Date();
-        Date expiry = new Date(now.getTime() + expirationMs);
+    public String generateToken(Long userId, String username, String customerId, Long tenantId, List<String> roles,
+                                AuthSessionService.Session session, long now) {
+        return sign(username, Map.of(
+                "userId", userId,
+                "roles", roles,
+                "customerId", customerId != null ? customerId : "",
+                "tenantId", tenantId != null ? tenantId : 0L,
+                "type", "access"), session, now, expirationMs);
+    }
 
-        var claimsMap = new java.util.HashMap<String, Object>();
-        claimsMap.put("userId", userId);
-        claimsMap.put("roles", roles);
-        claimsMap.put("customerId", customerId != null ? customerId : "");
-        claimsMap.put("tenantId", tenantId != null ? tenantId : 0L);
+    public String generateRefreshToken(Long userId, String username, AuthSessionService.Session session, long now) {
+        return sign(username, Map.of("userId", userId, "type", "refresh"), session, now, refreshExpirationMs);
+    }
 
+    private String sign(String username, Map<String, Object> claims, AuthSessionService.Session session,
+                        long now, long lifetimeMs) {
+        long remaining = session.absoluteExpiresAt() - now;
+        if (remaining <= 0) throw AuthSessionService.expired();
         return Jwts.builder()
                 .setSubject(username)
-                .addClaims(claimsMap)
-                .setIssuedAt(now)
-                .setExpiration(expiry)
+                .addClaims(claims)
+                .claim("sid", session.sid().toString())
+                .setId(UUID.randomUUID().toString())
+                .setIssuedAt(new Date(now))
+                .setExpiration(new Date(now + Math.min(lifetimeMs, remaining)))
                 .signWith(signingKey)
                 .compact();
     }
 
-    public String generateRefreshToken(String username) {
-        Date now = new Date();
-        Date expiry = new Date(now.getTime() + refreshExpirationMs);
-
-        return Jwts.builder()
-                .setSubject(username)
-                .addClaims(Map.of("type", "refresh"))
-                .setIssuedAt(now)
-                .setExpiration(expiry)
-                .signWith(signingKey)
-                .compact();
+    // Expired claims are used only to revoke a session, after signature verification.
+    public Claims parseForRevocation(String token) {
+        try {
+            return parseToken(token);
+        } catch (ExpiredJwtException expired) {
+            return expired.getClaims();
+        }
     }
 
     public Claims parseToken(String token) {

@@ -4,6 +4,8 @@ import com.threatdetection.gateway.auth.entity.AuthUser;
 import com.threatdetection.gateway.auth.repository.AuthRoleRepository;
 import com.threatdetection.gateway.auth.repository.AuthUserRepository;
 import com.threatdetection.gateway.auth.service.AccountLifecycleService;
+import com.threatdetection.gateway.auth.service.AuthSessionService;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionIdentity;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -29,9 +31,10 @@ public class DeviceControlController {
     private final AuthRoleRepository roles;
     private final AccountLifecycleService lifecycle;
     private final DatabaseClient db;
+    private final AuthSessionService sessions;
 
     public record Operation(String action, String idempotencyKey, Map<String, Object> params) { }
-    record AuthorizedDevice(AuthUser user, String serial) { }
+    record AuthorizedDevice(AuthUser user, String serial, SessionIdentity session) { }
 
     @GetMapping("/readiness")
     public Mono<Map<String, Object>> readiness(@PathVariable String customerId, @PathVariable String devSerial,
@@ -67,7 +70,8 @@ public class DeviceControlController {
             Flux<String> heartbeats = Flux.interval(Duration.ofSeconds(10)).map(tick -> "");
             var body = Flux.merge(control.eventNotifications(customerId, device.serial()), heartbeats)
                     .onBackpressureLatest()
-                    .concatMap(cursor -> authorize(authorization, customerId, devSerial, "device.status")
+                    .concatMap(cursor -> sessions.check(device.session(), false)
+                            .then(Mono.defer(() -> authorize(authorization, customerId, devSerial, "device.status")))
                             .map(allowed -> cursor.isEmpty()
                                     ? ServerSentEvent.<Map<String, String>>builder().comment("heartbeat").build()
                                     : ServerSentEvent.builder(Map.of("cursor", cursor)).id(cursor).event("control-event").build()))
@@ -95,9 +99,10 @@ public class DeviceControlController {
             return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         try {
             var claims = tokens.parseToken(authorization.substring(7));
-            if (!(claims.get("userId") instanceof Number id) || "refresh".equals(claims.get("type")))
+            SessionIdentity identity = AuthSessionService.identityFrom(claims);
+            if (identity == null || !"access".equals(claims.get("type")))
                 return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
-            return users.findById(id.longValue()).filter(user -> user.getUsername().equals(claims.getSubject()))
+            return users.findById(identity.userId()).filter(user -> user.getUsername().equals(claims.getSubject()))
                     .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED)))
                     .flatMap(user -> lifecycle.isOperational(user).filter(Boolean.TRUE::equals)
                             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN)))
@@ -126,7 +131,7 @@ public class DeviceControlController {
                                         .onErrorMap(org.springframework.dao.IncorrectResultSizeDataAccessException.class,
                                                 error -> new ResponseStatusException(HttpStatus.FORBIDDEN))
                                         .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN)))
-                                        .map(boundSerial -> new AuthorizedDevice(user, boundSerial));
+                                        .map(boundSerial -> new AuthorizedDevice(user, boundSerial, identity));
                             }));
         } catch (Exception error) { return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED)); }
     }

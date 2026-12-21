@@ -2,7 +2,12 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   clearStoredSession,
+  getAbsoluteSessionExpiry,
+  getIdleTimeoutMs,
   getJwtExpirationMs,
+  getLastActivityAt,
+  isStoredSessionIdleExpired,
+  recordUserActivity,
   getSessionCredentials,
   isAuthenticationFailure,
   redirectToLogin,
@@ -10,6 +15,7 @@ import {
   resetSessionRedirectGuardForTests,
   SESSION_UPDATED_EVENT,
   storeLoginSession,
+  terminateSession,
 } from '@/services/session';
 
 const user = { id: 7, username: 'admin', roles: ['SUPER_ADMIN'] as const };
@@ -25,6 +31,7 @@ describe('session service', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -32,7 +39,8 @@ describe('session service', () => {
   test('clears all auth and scope state including cookies', () => {
     for (const key of [
       'token', 'refreshToken', 'user', 'customer_id', 'tenant_id',
-      'scope_tenant_id', 'scope_customer_id',
+      'scope_tenant_id', 'scope_customer_id', 'tds_session_id', 'tds_last_activity_at',
+      'tds_idle_timeout_ms', 'tds_session_absolute_exp_at',
     ]) {
       localStorage.setItem(key, 'value');
     }
@@ -109,6 +117,60 @@ describe('session service', () => {
     expect(post).toHaveBeenCalledOnce();
     expect(localStorage.length).toBe(0);
     expect(replace).toHaveBeenCalledExactlyOnceWith('/login?reason=session_expired');
+  });
+
+  test('login configures the deadlines and refresh keeps the original activity and absolute deadline', async () => {
+    vi.useFakeTimers();
+    const start = 1_800_000_000_000;
+    vi.setSystemTime(start);
+    storeLoginSession('access-old', 'refresh-old', renewedUser, {
+      idleTimeoutSeconds: 60, absoluteTimeoutSeconds: 120,
+    });
+    expect(getLastActivityAt()).toBe(start);
+    expect(getIdleTimeoutMs()).toBe(60_000);
+    expect(getAbsoluteSessionExpiry()).toBe(start + 120_000);
+    vi.setSystemTime(start + 20_000);
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { ...renewal, absoluteTimeoutSeconds: 240 } });
+    await expect(refreshAccessToken()).resolves.toBe('access-new');
+    expect(getLastActivityAt()).toBe(start);
+    expect(getAbsoluteSessionExpiry()).toBe(start + 120_000);
+    expect(recordUserActivity()).toBe(true);
+    expect(localStorage.getItem('tds_last_activity_at')).toBe(String(start + 20_000));
+  });
+
+  test('expired input and refresh are rejected before writing activity and logout is sent once', async () => {
+    vi.useFakeTimers();
+    const start = 1_800_000_000_000;
+    vi.setSystemTime(start);
+    storeLoginSession('access-old', 'refresh-old', renewedUser, { idleTimeoutSeconds: 60 });
+    vi.setSystemTime(start + 60_000);
+    const post = vi.spyOn(axios, 'post');
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', send);
+    const replace = vi.fn();
+    vi.stubGlobal('window', {
+      location: { pathname: '/overview', replace },
+      dispatchEvent: window.dispatchEvent.bind(window),
+    });
+    expect(isStoredSessionIdleExpired()).toBe(true);
+    expect(recordUserActivity()).toBe(false);
+    await expect(refreshAccessToken()).resolves.toBeNull();
+    terminateSession('idle_timeout');
+    expect(localStorage.getItem('tds_last_activity_at')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/login?reason=idle_timeout');
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/auth\/logout$/), expect.objectContaining({
+      keepalive: true, method: 'POST', body: JSON.stringify({ refreshToken: 'refresh-old' }),
+      headers: expect.objectContaining({ Authorization: 'Bearer access-old' }),
+    }));
+  });
+
+  test('missing activity falls back to JWT issued-at or the clock for mock tokens', () => {
+    const start = 1_800_000_000_000;
+    localStorage.setItem('token', `header.${btoa(JSON.stringify({ iat: start / 1000 }))}.signature`);
+    expect(isStoredSessionIdleExpired(start + 1_800_000)).toBe(true);
+    localStorage.setItem('token', 'mock-token');
+    expect(isStoredSessionIdleExpired(start + 1_800_000)).toBe(false);
   });
 
   test('an old refresh cannot replace a new login, even for the same user', async () => {

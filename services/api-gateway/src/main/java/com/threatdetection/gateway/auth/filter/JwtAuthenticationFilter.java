@@ -1,5 +1,8 @@
 package com.threatdetection.gateway.auth.filter;
 
+import com.threatdetection.gateway.auth.service.AuthSessionService;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionException;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionIdentity;
 import com.threatdetection.gateway.auth.service.GatewayIdentityService;
 import com.threatdetection.gateway.auth.service.GatewayIdentityService.Identity;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
@@ -33,6 +36,7 @@ public class JwtAuthenticationFilter implements WebFilter {
     private static final Set<String> PUBLIC_PATHS = Set.of(
             "/api/v1/auth/login",
             "/api/v1/auth/refresh",
+            "/api/v1/auth/logout",
             "/api/v1/auth/bootstrap/status",
             "/api/v1/auth/bootstrap");
     private static final Set<String> HEALTH_PATHS = Set.of(
@@ -45,6 +49,7 @@ public class JwtAuthenticationFilter implements WebFilter {
     private final JwtTokenProvider jwtTokenProvider;
     private final GatewayIdentityService identities;
     private final RateLimitFilter rateLimit;
+    private final AuthSessionService sessions;
 
     @Override
     public Mono<Void> filter(ServerWebExchange original, WebFilterChain chain) {
@@ -72,22 +77,28 @@ public class JwtAuthenticationFilter implements WebFilter {
         } catch (JwtException | IllegalArgumentException error) {
             return reject(exchange, "TOKEN_INVALID", "Token is invalid");
         }
-        if (!(claims.get("userId") instanceof Number userId) || userId.longValue() <= 0
-                || claims.getSubject() == null || claims.getSubject().isBlank()
-                || "refresh".equals(claims.get("type"))
+        SessionIdentity sessionIdentity = AuthSessionService.identityFrom(claims);
+        if (sessionIdentity == null || !"access".equals(claims.get("type"))
                 || !(claims.get("roles") instanceof List<?> roles)
                 || roles.stream().anyMatch(role -> !(role instanceof String))) {
             return reject(exchange, "TOKEN_INVALID", "Token is missing required identity claims");
         }
 
-        return identities.find(userId.longValue())
+        String background = exchange.getRequest().getHeaders().getFirst("X-TDS-Background");
+        boolean touch = !path.endsWith("/events/stream") && !path.endsWith("/events/stream/")
+                && !"1".equals(background) && !"true".equalsIgnoreCase(background);
+        return identities.find(sessionIdentity.userId())
                 .map(Optional::of)
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(current -> current
                         .filter(identity -> claimsMatch(claims, roles, identity))
-                        .map(identity -> rateLimit.filter(withIdentity(exchange, identity), identity, chain))
+                        .map(identity -> sessions.check(sessionIdentity, touch)
+                                .flatMap(session -> rateLimit.filter(withIdentity(exchange, identity), identity, chain)))
                         .orElseGet(() -> reject(exchange, "UNAUTHORIZED",
-                                "Account, customer or token scope is no longer active")));
+                                "Account, customer or token scope is no longer active")))
+                .onErrorResume(SessionException.class, error -> error.status() == HttpStatus.UNAUTHORIZED
+                        ? reject(exchange, error.code(), error.getMessage())
+                        : writeError(exchange, error.status(), error.code(), error.getMessage()));
     }
 
     private static boolean claimsMatch(Claims claims, List<?> roles, Identity identity) {
@@ -117,14 +128,16 @@ public class JwtAuthenticationFilter implements WebFilter {
     }
 
     private Mono<Void> reject(ServerWebExchange exchange, String code, String message) {
-        return rateLimit.filter(exchange, null, ignored -> {
-            var response = exchange.getResponse();
-            response.setStatusCode(HttpStatus.UNAUTHORIZED);
-            response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-            String body = """
-                    {"error":"Unauthorized","code":"%s","message":"%s","timestamp":"%s"}
-                    """.formatted(code, message, Instant.now());
-            return response.writeWith(Mono.just(response.bufferFactory().wrap(body.getBytes(StandardCharsets.UTF_8))));
-        });
+        return rateLimit.filter(exchange, null, ignored -> writeError(exchange, HttpStatus.UNAUTHORIZED, code, message));
+    }
+
+    private Mono<Void> writeError(ServerWebExchange exchange, HttpStatus status, String code, String message) {
+        var response = exchange.getResponse();
+        response.setStatusCode(status);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        String body = """
+                {"error":"%s","code":"%s","message":"%s","timestamp":"%s"}
+                """.formatted(status.getReasonPhrase(), code, message, Instant.now());
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(body.getBytes(StandardCharsets.UTF_8))));
     }
 }

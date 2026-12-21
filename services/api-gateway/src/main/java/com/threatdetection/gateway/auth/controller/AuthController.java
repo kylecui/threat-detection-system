@@ -4,6 +4,7 @@ import com.threatdetection.gateway.auth.dto.LoginRequest;
 import com.threatdetection.gateway.auth.dto.LoginResponse;
 import com.threatdetection.gateway.auth.dto.BootstrapRequest;
 import com.threatdetection.gateway.auth.service.AuthService;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionException;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,10 +59,11 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public Mono<ResponseEntity<LoginResponse>> login(@RequestBody LoginRequest request) {
+    public Mono<ResponseEntity<?>> login(@RequestBody LoginRequest request) {
         log.info("Login attempt: user={}", request.getUsername());
         return authService.login(request)
-                .map(ResponseEntity::ok)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .onErrorResume(SessionException.class, error -> Mono.just(sessionError(error)))
                 .onErrorResume(e -> {
                     log.warn("Login failed: user={}, reason={}", request.getUsername(), e.getMessage());
                     return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -70,17 +72,38 @@ public class AuthController {
     }
 
     @PostMapping("/refresh")
-    public Mono<ResponseEntity<LoginResponse>> refresh(@RequestBody Map<String, String> body) {
+    public Mono<ResponseEntity<?>> refresh(@RequestBody Map<String, String> body) {
         String refreshToken = body.get("refreshToken");
         if (refreshToken == null || refreshToken.isBlank()) {
             return Mono.just(ResponseEntity.badRequest().build());
         }
         return authService.refreshToken(refreshToken)
-                .map(ResponseEntity::ok)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .onErrorResume(SessionException.class, error -> Mono.just(sessionError(error)))
                 .onErrorResume(e -> {
                     log.warn("Token refresh failed: {}", e.getMessage());
                     return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED).build());
                 });
+    }
+
+    @PostMapping("/logout")
+    public Mono<ResponseEntity<?>> logout(@RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String header,
+                                          @RequestBody(required = false) Map<String, String> body) {
+        String bearer = header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
+        return authService.logout(bearer, body == null ? null : body.get("refreshToken"))
+                .then(Mono.<ResponseEntity<?>>just(ResponseEntity.noContent().build()))
+                .onErrorResume(SessionException.class, error -> Mono.just(sessionError(error)));
+    }
+
+    @PostMapping("/keepalive")
+    public ResponseEntity<Void> keepalive() {
+        // The authentication filter validates and touches the session.
+        return ResponseEntity.noContent().build();
+    }
+
+    private static ResponseEntity<Map<String, String>> sessionError(SessionException error) {
+        return ResponseEntity.status(error.status())
+                .body(Map.of("code", error.code(), "message", error.getMessage()));
     }
 
     @GetMapping("/me")

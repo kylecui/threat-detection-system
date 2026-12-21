@@ -840,6 +840,7 @@
     "validationBootstrapPassword": "Use 8–16 characters",
     "validationConfirmPassword": "Please confirm the password",
     "validationPasswordMismatch": "The passwords do not match",
+    "idleTimeout": "Signed out due to inactivity. Please sign in again.",
     "sessionExpired": "Your session expired. Sign in again.",
     "username": "Username",
     "login": "Login",

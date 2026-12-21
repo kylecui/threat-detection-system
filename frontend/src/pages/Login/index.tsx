@@ -75,16 +75,15 @@ export default function LoginPage() {
   const { login } = useAuth();
 
   useEffect(() => {
-    if (
-      searchParams.get("reason") !== "session_expired" ||
-      consumedExpiry.current === searchParams
-    ) return;
+    const reason = searchParams.get("reason");
+    if ((reason !== "session_expired" && reason !== "idle_timeout")
+        || consumedExpiry.current === searchParams) return;
     consumedExpiry.current = searchParams;
     notification.warning({
       key: "session-expired",
       placement: "topRight",
       duration: 4,
-      message: t("login.sessionExpired"),
+      message: t(reason === "idle_timeout" ? "login.idleTimeout" : "login.sessionExpired"),
     });
 
     const nextParams = new URLSearchParams(searchParams);
@@ -131,7 +130,10 @@ export default function LoginPage() {
           customerId: data.user?.customerId || undefined,
           tenantId: data.user?.tenantId || undefined,
         };
-        login(data.token, data.refreshToken, user);
+        login(data.token, data.refreshToken, user, {
+          idleTimeoutSeconds: data.idleTimeoutSeconds,
+          absoluteTimeoutSeconds: data.absoluteTimeoutSeconds,
+        });
         message.success(
           t("login.welcome", { name: user.displayName || user.username }),
         );

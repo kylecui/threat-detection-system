@@ -43,9 +43,12 @@ describe("Login session expiry notice", () => {
     mocks.warning.mockClear();
   });
 
-  test("shows one warning in StrictMode and replaces only the expiry parameter", async () => {
+  test.each([
+    ["session_expired", "login.sessionExpired"],
+    ["idle_timeout", "login.idleTimeout"],
+  ])("shows one %s warning in StrictMode and replaces only the expiry parameter", async (reason, message) => {
     const cleanUrl = "/login?next=%2Foverview&filter=a&filter=b#signin";
-    const login = renderLogin("/login?next=%2Foverview&reason=session_expired&filter=a&filter=b#signin");
+    const login = renderLogin(`/login?next=%2Foverview&reason=${reason}&filter=a&filter=b#signin`);
     await waitForLoginReady();
 
     const route = screen.getByTestId("route");
@@ -55,7 +58,7 @@ describe("Login session expiry notice", () => {
       key: "session-expired",
       placement: "topRight",
       duration: 4,
-      message: "login.sessionExpired",
+      message,
     });
     expect(login.container.querySelector("form .ant-alert-warning")).toBeNull();
 

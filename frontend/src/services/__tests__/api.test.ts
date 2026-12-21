@@ -80,7 +80,7 @@ vi.mock('antd', () => ({
 
 import apiClient, { getCustomerId } from '@/services/api';
 import i18n from '@/i18n';
-import { resetSessionRedirectGuardForTests, storeLoginSession } from '@/services/session';
+import { getLastServerTouchAt, resetSessionRedirectGuardForTests, storeLoginSession } from '@/services/session';
 
 const user = { id: 1, username: 'user', roles: ['CUSTOMER_USER'] as Array<'CUSTOMER_USER'> };
 const renewal = { token: 'new-access', refreshToken: 'new-refresh', user };
@@ -346,6 +346,36 @@ describe('api service', () => {
 
     expect(hoisted.requestMock).not.toHaveBeenCalled();
     expect(localStorage.getItem('token')).toBe('new-access');
+  });
+
+  test('marks explicit and unattended polling without recording server activity', async () => {
+    storeLoginSession('old-access', 'old-refresh', user);
+    const sent = getLastServerTouchAt();
+    localStorage.setItem('tds_last_activity_at', String(Date.now() - 60_001));
+    const unattended = await hoisted.getRequestFulfilled()!(buildConfig('/api/v1/alerts'));
+    expect(unattended.headers.get('X-TDS-Background')).toBe('1');
+    localStorage.setItem('tds_last_activity_at', String(Date.now()));
+    const explicit = await hoisted.getRequestFulfilled()!({ ...buildConfig('/api/v1/events'), background: true });
+    expect(explicit.headers.get('X-TDS-Background')).toBe('1');
+    for (const config of [unattended, explicit]) {
+      await hoisted.getResponseFulfilled()!({ config, status: 200, statusText: 'OK', data: {}, headers: {} });
+    }
+    expect(getLastServerTouchAt()).toBe(sent);
+  });
+
+  test('cancels expired reads before sending and handles server idle without a refresh', async () => {
+    storeLoginSession('old-access', 'old-refresh', user, { idleTimeoutSeconds: 60 });
+    const config = await hoisted.getRequestFulfilled()!(buildConfig('/api/v1/alerts'));
+    await expect(hoisted.getResponseRejected()!(denied(config, 401, { code: 'SESSION_IDLE_EXPIRED' })))
+      .rejects.toMatchObject({ code: '401' });
+    expect(localStorage.getItem('token')).toBeNull();
+    expect(hoisted.postMock).not.toHaveBeenCalled();
+
+    storeLoginSession('old-access', 'old-refresh', user, { idleTimeoutSeconds: 60 });
+    localStorage.setItem('tds_last_activity_at', String(Date.now() - 60_001));
+    expect(() => hoisted.getRequestFulfilled()!(buildConfig('/api/v1/alerts'))).toThrow();
+    expect(localStorage.getItem('token')).toBeNull();
+    expect(hoisted.postMock).not.toHaveBeenCalled();
   });
 
   test('ordinary 403 permission errors do not terminate the session', async () => {

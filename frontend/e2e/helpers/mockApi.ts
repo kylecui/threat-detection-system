@@ -164,6 +164,11 @@ export async function installApiMocks(page: Page, routes: MockRoute[] = MOCK_ROU
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     if (request.method() !== "GET") {
+      const path = normalizeApiPath(new URL(request.url()));
+      if (request.method() === "POST" && (path === "/api/v1/auth/logout" || path === "/api/v1/auth/keepalive")) {
+        await route.fulfill({ status: 204 });
+        return;
+      }
       await route.fallback();
       return;
     }

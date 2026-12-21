@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { deviceControl } from '@/services/deviceControl';
-import { storeLoginSession } from '@/services/session';
+import { resetSessionRedirectGuardForTests, storeLoginSession } from '@/services/session';
 import type { AuthUser } from '@/contexts/AuthContext';
 
 const user: AuthUser = { id: 1, username: 'user', roles: ['CUSTOMER_USER'] };
@@ -10,6 +10,7 @@ const renewal = { token: 'new-access', refreshToken: 'new-refresh', user };
 describe('device control event stream authentication', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetSessionRedirectGuardForTests();
     storeLoginSession('old-access', 'old-refresh', user);
   });
 
@@ -36,7 +37,22 @@ describe('device control event stream authentication', () => {
     expect(fetch.mock.calls[0][0]).toMatch(/\/events\/stream$/);
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer old-access');
     expect(fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer new-access');
+    expect(fetch.mock.calls[0][1].headers['X-TDS-Background']).toBe('1');
     expect(notification).toHaveBeenCalledOnce();
+  });
+
+  test.each([true, false])('stops for idle expiry (locally known: %s)', async (local) => {
+    if (local) localStorage.setItem('tds_last_activity_at', String(Date.now() - 1_800_000));
+    const send = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ code: 'SESSION_IDLE_EXPIRED' }), {
+      status: 401, headers: { 'Content-Type': 'application/json' },
+    })).mockResolvedValue(new Response(null, { status: 204 }));
+    const post = vi.spyOn(axios, 'post');
+    vi.stubGlobal('fetch', send);
+    await expect(deviceControl.subscribeEvents('customer', 'serial', vi.fn(), new AbortController().signal))
+      .resolves.toBe(false);
+    expect(send.mock.calls.filter(call => String(call[0]).endsWith('/events/stream'))).toHaveLength(local ? 0 : 1);
+    expect(localStorage.getItem('token')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
   });
 
   test('defers to polling when the stream rejects the renewed token', async () => {

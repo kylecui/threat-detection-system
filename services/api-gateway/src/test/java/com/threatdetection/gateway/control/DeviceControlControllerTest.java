@@ -5,6 +5,7 @@ import com.threatdetection.gateway.auth.entity.AuthUser;
 import com.threatdetection.gateway.auth.repository.AuthRoleRepository;
 import com.threatdetection.gateway.auth.repository.AuthUserRepository;
 import com.threatdetection.gateway.auth.service.AccountLifecycleService;
+import com.threatdetection.gateway.auth.service.AuthSessionService;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,11 +32,16 @@ class DeviceControlControllerTest {
     private final AuthRoleRepository roles = mock(AuthRoleRepository.class);
     private final AccountLifecycleService lifecycle = mock(AccountLifecycleService.class);
     private final DatabaseClient db = mock(DatabaseClient.class);
-    private final DeviceControlController controller = new DeviceControlController(control, tokens, users, roles, lifecycle, db);
+    private final AuthSessionService sessions = mock(AuthSessionService.class);
+    private final DeviceControlController controller = new DeviceControlController(control, tokens, users, roles, lifecycle, db, sessions);
     private AuthUser user;
 
     @BeforeEach void setup() {
         var claims = Jwts.claims(); claims.setSubject("viewer"); claims.put("userId", 18L);
+        var sid = java.util.UUID.randomUUID();
+        claims.put("sid", sid.toString());
+        claims.put("type", "access");
+        when(sessions.check(any(), eq(false))).thenReturn(Mono.just(new AuthSessionService.Session(sid, Long.MAX_VALUE)));
         when(tokens.parseToken("token")).thenReturn(claims);
         user = AuthUser.builder().id(18L).username("viewer").customerId("customer-a").tenantId(8L).enabled(true).build();
         when(users.findById(18L)).thenReturn(Mono.just(user));
@@ -151,6 +157,16 @@ class DeviceControlControllerTest {
         }).verifyComplete();
         when(lifecycle.isOperational(user)).thenReturn(Mono.just(false));
         StepVerifier.create(response.getBody()).verifyComplete();
+    }
+
+    @Test void openStreamStopsDeliveringAfterSessionRevocation() {
+        binding(Mono.just("Serial-A"));
+        when(control.eventNotifications("customer-a", "Serial-A")).thenReturn(Flux.just("42", "43"));
+        var response = controller.stream("customer-a", "serial-a", "Bearer token").block();
+        assertNotNull(response);
+        var checked = new AuthSessionService.Session(java.util.UUID.randomUUID(), Long.MAX_VALUE);
+        when(sessions.check(any(), eq(false))).thenReturn(Mono.just(checked), Mono.error(AuthSessionService.expired()));
+        StepVerifier.create(response.getBody()).assertNext(event -> assertEquals("42", event.id())).verifyComplete();
     }
 
     @Test void eventApisDoNotAcceptTokensInQueryOrCallerIdentityHeaders() {

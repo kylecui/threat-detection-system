@@ -1,15 +1,27 @@
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
 import {
   AUTH_STORAGE_KEYS,
+  ensureActiveSession,
+  getAbsoluteSessionExpiry,
+  getIdleTimeoutMs,
   getJwtExpirationMs,
   getJwtRefreshAtMs,
+  getLastActivityAt,
+  getLastServerTouchAt,
   getSessionCredentials,
+  getSessionEndReason,
+  hasActivitySinceTokenIssued,
+  LAST_ACTIVITY_KEY,
+  recordUserActivity,
   refreshAccessToken,
   SESSION_CLEARED_EVENT,
   SESSION_UPDATED_EVENT,
   storeLoginSession,
   terminateSession,
+  type SessionTimeouts,
 } from '@/services/session';
+
+import api from '@/services/api';
 
 export type AppRole = 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'CUSTOMER_ADMIN' | 'CUSTOMER_USER';
 
@@ -30,7 +42,7 @@ interface AuthState {
 }
 
 interface AuthContextValue extends AuthState {
-  login: (token: string, refreshToken: string, user: AuthUser) => void;
+  login: (token: string, refreshToken: string, user: AuthUser, timeouts?: SessionTimeouts) => void;
   logout: () => void;
   hasRole: (role: AppRole) => boolean;
   isSuperAdmin: boolean;
@@ -69,13 +81,14 @@ function sameUser(current: AuthUser | null, next: AuthUser | null): boolean {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(() => parseStoredUser());
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'));
+  const [token, setToken] = useState<string | null>(() => getSessionEndReason() ? null : getSessionCredentials().token);
+  const [user, setUser] = useState<AuthUser | null>(() => token ? parseStoredUser() : null);
+  const keepaliveAttempt = useRef<{ session: string; at: number }>();
 
   const isAuthenticated = !!token && !!user;
 
-  const login = useCallback((newToken: string, refreshToken: string, newUser: AuthUser) => {
-    storeLoginSession(newToken, refreshToken, newUser);
+  const login = useCallback((newToken: string, refreshToken: string, newUser: AuthUser, timeouts?: SessionTimeouts) => {
+    storeLoginSession(newToken, refreshToken, newUser, timeouts);
   }, []);
 
   const logout = useCallback(() => {
@@ -95,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const syncSession = () => {
-      const currentToken = localStorage.getItem('token');
+      const currentToken = ensureActiveSession() ? getSessionCredentials().token : null;
       const currentUser = currentToken ? parseStoredUser() : null;
       setToken(currentToken);
       // Scope initialization depends on user identity, so token renewal alone must not restart it.
@@ -108,6 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener(SESSION_CLEARED_EVENT, syncSession);
     window.addEventListener(SESSION_UPDATED_EVENT, syncSession);
+    recordUserActivity();
     syncSession();
     return () => {
       window.removeEventListener('storage', handleStorageChange);
@@ -121,32 +135,77 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const expiresAt = getJwtExpirationMs(token);
     const refreshAt = getJwtRefreshAtMs(token);
-    if (expiresAt === undefined || refreshAt === undefined) return undefined;
-
+    const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll', 'mousemove'] as const;
     let timer: number | undefined;
-    const scheduleRefresh = () => {
+    let lastMouseMove = -Infinity;
+    let stopped = false;
+
+    const schedule = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       const credentials = getSessionCredentials();
-      if (credentials.token !== token) return;
-      const remaining = (credentials.refreshToken ? refreshAt : expiresAt) - Date.now();
-      if (remaining <= 0) {
-        void refreshAccessToken(credentials);
-        return;
+      const now = Date.now();
+      if (stopped || credentials.token !== token || !ensureActiveSession(now)) return;
+
+      const lastActivity = getLastActivityAt(now);
+      const idleMs = getIdleTimeoutMs();
+      let nextCheck = Math.min(lastActivity + idleMs, getAbsoluteSessionExpiry() ?? Infinity);
+      const renewal = credentials.refreshToken ? refreshAt : expiresAt;
+      if (renewal !== undefined && hasActivitySinceTokenIssued(token)) {
+        if (renewal <= now) {
+          void refreshAccessToken(credentials);
+          timer = window.setTimeout(schedule, Math.min(nextCheck - now, 2_147_000_000));
+          return;
+        }
+        nextCheck = Math.min(nextCheck, renewal);
       }
-      // Browsers clamp longer timers; reschedule when that boundary is reached.
-      timer = window.setTimeout(scheduleRefresh, Math.min(remaining, 2_147_000_000));
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') scheduleRefresh();
+
+      const session = credentials.id ?? token;
+      if (keepaliveAttempt.current?.session !== session) keepaliveAttempt.current = { session, at: now };
+      const lastTouch = getLastServerTouchAt();
+      if (lastActivity > lastTouch) {
+        // Short test or deployment policies still need a chance to send a keepalive before expiry.
+        const interval = Math.min(120_000, idleMs / 2);
+        const due = Math.max(lastTouch, keepaliveAttempt.current.at) + interval;
+        if (due <= now) {
+          keepaliveAttempt.current.at = now;
+          void api.post('/api/v1/auth/keepalive', undefined, { suppressGlobalError: true }).catch(() => {});
+          nextCheck = Math.min(nextCheck, now + interval);
+        } else {
+          nextCheck = Math.min(nextCheck, due);
+        }
+      }
+
+      timer = window.setTimeout(schedule, Math.min(nextCheck - now, 2_147_000_000));
     };
 
-    scheduleRefresh();
-    window.addEventListener('focus', scheduleRefresh);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const onActivity = (event: Event) => {
+      if (!event.isTrusted || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (event.type === 'mousemove') {
+        if (now - lastMouseMove < 30_000) return;
+        lastMouseMove = now;
+      }
+      if (recordUserActivity(now)) schedule();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') schedule();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LAST_ACTIVITY_KEY) schedule();
+    };
+
+    schedule();
+    for (const event of activityEvents) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    window.addEventListener('focus', schedule);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
-      window.removeEventListener('focus', scheduleRefresh);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      for (const event of activityEvents) window.removeEventListener(event, onActivity, true);
+      window.removeEventListener('focus', schedule);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [token]);
 

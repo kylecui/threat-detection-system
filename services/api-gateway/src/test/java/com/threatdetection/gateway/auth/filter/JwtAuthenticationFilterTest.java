@@ -2,6 +2,7 @@ package com.threatdetection.gateway.auth.filter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -9,8 +10,11 @@ import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.threatdetection.gateway.auth.service.AuthSessionService;
+import com.threatdetection.gateway.auth.service.AuthSessionService.SessionException;
 import com.threatdetection.gateway.auth.service.GatewayIdentityService;
 import com.threatdetection.gateway.auth.service.GatewayIdentityService.Identity;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
@@ -37,6 +41,8 @@ class JwtAuthenticationFilterTest {
     private GatewayIdentityService identities;
     private RateLimitFilter rateLimit;
     private JwtAuthenticationFilter filter;
+    private AuthSessionService sessions;
+    private final UUID sid = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
@@ -45,7 +51,9 @@ class JwtAuthenticationFilterTest {
         rateLimit = mock(RateLimitFilter.class);
         when(rateLimit.filter(any(), any(), any())).thenAnswer(call ->
                 call.getArgument(2, WebFilterChain.class).filter(call.getArgument(0)));
-        filter = new JwtAuthenticationFilter(jwtTokenProvider, identities, rateLimit);
+        sessions = mock(AuthSessionService.class);
+        when(sessions.check(any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(Mono.just(new AuthSessionService.Session(sid, Long.MAX_VALUE)));
+        filter = new JwtAuthenticationFilter(jwtTokenProvider, identities, rateLimit, sessions);
     }
 
     @Test
@@ -68,6 +76,7 @@ class JwtAuthenticationFilterTest {
 
         StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
 
+        verify(sessions).check(eq(new AuthSessionService.SessionIdentity(sid, 1, "admin")), eq(true));
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("{\"content\":[]}");
         assertThat(downstreamExchange.get()).isNotNull();
@@ -157,6 +166,48 @@ class JwtAuthenticationFilterTest {
         verify(chain, never()).filter(org.mockito.ArgumentMatchers.any());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "/api/v1/alerts,1", "/api/v1/alerts,TRUE", "/api/v1/device-control/customer/serial/events/stream,''"
+    })
+    void backgroundRequestsAndSseDoNotTouch(String path, String header) {
+        when(jwtTokenProvider.parseToken("valid-token")).thenReturn(baseClaims(1L, "admin"));
+        when(identities.find(1L)).thenReturn(Mono.just(activeUser()));
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer valid-token").header("X-TDS-Background", header).build());
+        StepVerifier.create(filter.filter(exchange, request -> Mono.empty())).verifyComplete();
+        verify(sessions).check(any(), eq(false));
+        verify(sessions, never()).check(any(), eq(true));
+    }
+
+    @Test
+    void tokensWithoutSidAreInvalidBeforeIdentityOrSessionLookups() {
+        Claims claims = baseClaims(1L, "admin");
+        claims.remove("sid");
+        when(jwtTokenProvider.parseToken("valid-token")).thenReturn(claims);
+        var exchange = authenticatedExchange("/api/v1/alerts");
+        StepVerifier.create(filter.filter(exchange, request -> Mono.error(new AssertionError()))).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(exchange.getResponse().getBodyAsString().block()).contains("TOKEN_INVALID");
+        verify(sessions, never()).check(any(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"SESSION_IDLE_EXPIRED,401", "SESSION_EXPIRED,401", "AUTH_SESSION_UNAVAILABLE,503"})
+    void sessionFailureRejectsRequests(String code, int status) {
+        when(jwtTokenProvider.parseToken("valid-token")).thenReturn(baseClaims(1L, "admin"));
+        when(identities.find(1L)).thenReturn(Mono.just(activeUser()));
+        SessionException failure = mock(SessionException.class);
+        when(failure.status()).thenReturn(HttpStatus.valueOf(status));
+        when(failure.code()).thenReturn(code);
+        when(failure.getMessage()).thenReturn("Session check failed");
+        when(sessions.check(any(), eq(true))).thenReturn(Mono.error(failure));
+        var exchange = authenticatedExchange("/api/v1/alerts");
+        StepVerifier.create(filter.filter(exchange, request -> Mono.error(new AssertionError()))).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.valueOf(status));
+        assertThat(exchange.getResponse().getBodyAsString().block()).contains(code);
+    }
+
     private MockServerWebExchange authenticatedExchange(String path) {
         return MockServerWebExchange.from(MockServerHttpRequest.get(path)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer valid-token")
@@ -171,6 +222,8 @@ class JwtAuthenticationFilterTest {
         Claims claims = Jwts.claims();
         claims.setSubject(username);
         claims.put("userId", userId);
+        claims.put("type", "access");
+        claims.put("sid", sid.toString());
         claims.put("roles", List.of("SUPER_ADMIN"));
         return claims;
     }

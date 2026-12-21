@@ -840,6 +840,7 @@
     "validationBootstrapPassword": "密码长度必须为 8–16 位",
     "validationConfirmPassword": "请再次输入密码",
     "validationPasswordMismatch": "两次输入的密码不一致",
+    "idleTimeout": "长时间未操作，登录已自动退出，请重新登录。",
     "sessionExpired": "登录已过期，请重新登录。",
     "username": "用户名",
     "login": "登录",

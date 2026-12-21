@@ -1,7 +1,10 @@
 import api from "./api";
 import {
+  ensureActiveSession,
+  expireCurrentSession,
   getSessionCredentials,
   isAuthenticationFailure,
+  isIdleSessionFailure,
   refreshAccessToken,
 } from "./session";
 import type { AppRole } from "@/contexts/AuthContext";
@@ -77,21 +80,30 @@ export interface ControlEventPage {
   hasMore: boolean;
 }
 
+async function streamAuthDetails(response: Response): Promise<unknown> {
+  if ((response.status === 401 || response.status === 403)
+      && response.headers.get("Content-Type")?.includes("application/json")) {
+    return response.json().catch(() => undefined);
+  }
+  return undefined;
+}
+
 const path = (customer: string, serial: string) =>
   `/api/v1/device-control/${encodeURIComponent(customer)}/${encodeURIComponent(serial)}`;
 
 export const deviceControl = {
-  readiness: async (customer: string, serial: string, signal?: AbortSignal) =>
+  readiness: async (customer: string, serial: string, signal?: AbortSignal, background = false) =>
     (
       await api.get<{ enabled: boolean; ready: boolean }>(
         `${path(customer, serial)}/readiness`,
-        { signal, suppressGlobalError: true },
+        { signal, background, suppressGlobalError: true },
       )
     ).data,
-  history: async (customer: string, serial: string, signal?: AbortSignal) =>
+  history: async (customer: string, serial: string, signal?: AbortSignal, background = false) =>
     (
       await api.get<ControlRecord[]>(`${path(customer, serial)}/requests`, {
         signal,
+        background,
         suppressGlobalError: true,
       })
     ).data,
@@ -100,11 +112,13 @@ export const deviceControl = {
     serial: string,
     after?: string,
     signal?: AbortSignal,
+    background = false,
   ) =>
     (
       await api.get<ControlEventPage>(`${path(customer, serial)}/events`, {
         params: { limit: 50, after },
         signal,
+        background,
         skipScope: true,
         suppressGlobalError: true,
       })
@@ -116,27 +130,35 @@ export const deviceControl = {
     signal: AbortSignal,
   ) => {
     const credentials = getSessionCredentials();
-    if (!credentials.token || signal.aborted) return;
+    if (!credentials.token || signal.aborted || !ensureActiveSession()) return false;
     const url = api.getUri({ url: `${path(customer, serial)}/events/stream` });
     const connect = (token: string) =>
       fetch(url, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "text/event-stream",
+          "X-TDS-Background": "1",
         },
         signal,
         cache: "no-store",
       });
     let response = await connect(credentials.token);
-    const authDetails = response.status === 403 && response.headers.get("Content-Type")?.includes("application/json")
-      ? await response.json().catch(() => undefined)
-      : undefined;
+    const authDetails = await streamAuthDetails(response);
     if (isAuthenticationFailure(response.status, authDetails)) {
       if (!response.bodyUsed) await response.body?.cancel();
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
+      if (isIdleSessionFailure(authDetails)) {
+        expireCurrentSession(credentials, "idle_timeout");
+        return false;
+      }
       const refreshed = await refreshAccessToken(credentials);
-      if (!refreshed || signal.aborted) return;
+      if (!refreshed || signal.aborted || !ensureActiveSession()) return false;
       response = await connect(refreshed);
+      const retriedDetails = await streamAuthDetails(response);
+      if (isAuthenticationFailure(response.status, retriedDetails) && isIdleSessionFailure(retriedDetails)) {
+        if (!signal.aborted) expireCurrentSession({ id: credentials.id, token: refreshed }, "idle_timeout");
+        return false;
+      }
     }
     if (
       !response.ok ||
@@ -180,12 +202,13 @@ export const deviceControl = {
     params: Record<string, unknown>,
     idempotencyKey: string,
     signal?: AbortSignal,
+    background = false,
   ) =>
     (
       await api.post<ControlRecord>(`${path(customer, serial)}/requests`, {
         action,
         params,
         idempotencyKey,
-      }, signal ? { signal, suppressGlobalError: true } : undefined)
+      }, signal || background ? { signal, background, suppressGlobalError: true } : undefined)
     ).data,
 };

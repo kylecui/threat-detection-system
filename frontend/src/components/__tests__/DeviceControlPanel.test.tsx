@@ -576,6 +576,7 @@ describe("device control execution feedback", () => {
         vi.mocked(deviceControl.submit).mock.calls.map((call) => call[2]),
       ).toEqual(["config.read", "lock.read", "violation.list"]),
     );
+    expect(vi.mocked(deviceControl.submit).mock.calls.every(call => call[6] === true)).toBe(true);
     expect(editor).toHaveValue("unsaved: true");
   });
 
@@ -592,6 +593,7 @@ describe("device control execution feedback", () => {
       "customer-a",
       "SERIAL-A",
       expect.any(AbortSignal),
+      false,
     );
   });
 
