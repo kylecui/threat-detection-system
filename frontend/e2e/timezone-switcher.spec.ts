@@ -54,14 +54,17 @@ test('updates both heartbeat clocks in place and preserves the modal and selecte
   await expect(receive).toHaveText('2026-12-21 11:17:46');
 });
 
-test('redraws the rendered trend axis from the existing snapshot', async ({ page }) => {
+test('redraws visible trend axis labels from the existing snapshot', async ({ page }, testInfo) => {
   await setAuthState(page, 'SUPER_ADMIN');
+  await page.emulateMedia({ colorScheme: 'light' });
   await page.addInitScript(() => {
-    const texts: string[] = [];
-    Reflect.set(window, '__timezoneAxisTexts', texts);
+    const draws: { text: string; fill: string | CanvasGradient | CanvasPattern; alpha: number }[] = [];
+    Reflect.set(window, '__timezoneAxisDraws', draws);
     const draw = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth?) {
-      if (/^\d{2}:\d{2}$/.test(text)) texts.push(text);
+      if (/^\d{2}:\d{2}$/.test(text)) {
+        draws.push({ text, fill: this.fillStyle, alpha: this.globalAlpha });
+      }
       if (maxWidth === undefined) draw.call(this, text, x, y);
       else draw.call(this, text, x, y, maxWidth);
     };
@@ -73,13 +76,26 @@ test('redraws the rendered trend axis from the existing snapshot', async ({ page
   await gotoReady(page, '/overview');
   const chart = page.getByRole('img', { name: 'Threat trend line chart' });
   await expect(chart.locator('canvas')).toBeVisible({ timeout: 15_000 });
-  const axis = () => page.evaluate(() => Reflect.get(window, '__timezoneAxisTexts') as string[]);
-  await expect.poll(axis).toContain('09:00');
+  const visibleLabel = (text: string, fill: string) => page.evaluate(({ text, fill }) => {
+    const draws = Reflect.get(window, '__timezoneAxisDraws') as { text: string; fill: string; alpha: number }[];
+    return draws.find(sample => sample.text === text && sample.fill === fill && sample.alpha > 0);
+  }, { text, fill });
+  const readLabel = async (zone: string, label: string, fill: string) => {
+    await expect.poll(() => visibleLabel(label, fill)).toBeDefined();
+    return { zone, ...await visibleLabel(label, fill) };
+  };
+  const tokyo = await readLabel('Asia/Tokyo', '09:00', '#687988');
   const prior = snapshots;
   await chart.evaluate(node => node.setAttribute('data-e2e-instance', 'original'));
-  await page.evaluate(() => (Reflect.get(window, '__timezoneAxisTexts') as string[]).splice(0));
+  await page.evaluate(() => (Reflect.get(window, '__timezoneAxisDraws') as unknown[]).splice(0));
   await selectZone(page, 'UTC');
-  await expect.poll(axis).toContain('00:00');
+  const utc = await readLabel('UTC', '00:00', '#687988');
+  await header(page).getByRole('button', { name: 'Toggle theme' }).click();
+  const darkUtc = await readLabel('UTC', '00:00', 'rgba(225, 236, 244, 0.66)');
+  await testInfo.attach('canvas-axis-colors', {
+    body: JSON.stringify({ tokyo, utc, darkUtc }, null, 2),
+    contentType: 'application/json',
+  });
   await expect(chart).toHaveAttribute('data-e2e-instance', 'original');
   expect(snapshots).toBe(prior);
 });

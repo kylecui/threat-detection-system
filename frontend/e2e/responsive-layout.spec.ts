@@ -95,6 +95,57 @@ test("the header timezone control fits from 320px through 1920px", async ({ page
   }
 });
 
+for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
+  test(`the open timezone popover fits at ${width}×${height}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await setAuthState(page, "SUPER_ADMIN");
+    await gotoReady(page, "/overview");
+    const header = page.locator(".tds-header");
+    const trigger = header.getByRole("button", { name: /^Time zone:/ });
+    await trigger.click();
+    const popup = page.locator(".ant-popover:visible").filter({ has: page.locator(".tds-timezone-menu") });
+    const menu = popup.locator(".tds-timezone-menu");
+    await expect(menu).toBeVisible();
+    await waitForStableBox(popup);
+
+    const outer = await box(popup);
+    const inner = await box(menu);
+    const anchor = await box(trigger);
+    const viewportWidth = await page.evaluate(() => window.innerWidth);
+    for (const [name, bounds] of [["popover", outer], ["menu", inner]] as const) {
+      expect(bounds.x, `${name} left edge`).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width, `${name} right edge`).toBeLessThanOrEqual(viewportWidth);
+    }
+    const buttons = await header.getByRole("button").all();
+    const buttonBoxes = await Promise.all(buttons.map(button => button.boundingBox()));
+    const visibleButtons = buttonBoxes.filter((bounds): bounds is Box => bounds !== null);
+    const intersects = (one: Box, other: Box) =>
+      one.x < other.x + other.width && one.x + one.width > other.x &&
+      one.y < other.y + other.height && one.y + one.height > other.y;
+    for (const [index, bounds] of visibleButtons.entries()) {
+      expect(intersects(bounds, outer), "popover clears header buttons").toBe(false);
+      expect(visibleButtons.slice(index + 1).some(other => intersects(bounds, other)),
+        "header buttons do not overlap").toBe(false);
+    }
+    if (width === 1440) {
+      const gap = outer.y - (anchor.y + anchor.height);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(16);
+      expect(Math.abs(outer.x + outer.width - anchor.x - anchor.width)).toBeLessThanOrEqual(1);
+    }
+    await noHorizontalOverflow(header, "header with open popover");
+    await pageDoesNotScroll(page);
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    await testInfo.attach("timezone-popover-geometry", {
+      body: JSON.stringify({ width, height, scrollWidth, outer, inner, anchor }, null, 2),
+      contentType: "application/json",
+    });
+    await menu.getByRole("textbox").press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+}
+
 test.describe("INTERACTION-006 device data-flow summary", () => {
   const surface = TABLE_SURFACES.find((item) => item.id === "customers-device-events-modal")!;
 

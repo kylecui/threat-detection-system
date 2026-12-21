@@ -67,7 +67,8 @@ export default function TimezoneSwitcher({ withinOverlay = false }: { withinOver
   );
 
   return (
-    <Popover trigger="click" placement="bottomRight" open={open} content={content}
+    <Popover trigger="click" placement="bottomRight" align={{ overflow: { shiftX: true, adjustY: true } }}
+      open={open} content={content}
       getPopupContainer={withinOverlay ? trigger => trigger.parentElement ?? document.body : undefined}
       onOpenChange={next => { setOpen(next); if (next) setNow(Date.now()); }}>
       <Button type="text" className="tds-timezone-button" icon={<ClockCircleOutlined aria-hidden="true" />}

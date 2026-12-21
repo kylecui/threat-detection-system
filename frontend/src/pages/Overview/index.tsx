@@ -28,6 +28,7 @@ import EmptyState from '@/components/EmptyState';
 import type { PortDistributionDatum } from '@/components/ui/PortDistributionChart';
 import NetworkIdentifier from '@/components/NetworkIdentifier';
 import DateTimeText from '@/components/DateTimeText';
+import { useTheme } from '@/contexts/ThemeContext';
 import { useTimezone } from '@/contexts/TimezoneContext';
 import { toTrendChartData } from './trend';
 import './overview.css';
@@ -48,9 +49,21 @@ const HOURS_MAP: Record<string, number> = {
   '30d': 720,
 };
 
+const trendColorFallback = {
+  light: { axis: '#687988', line: '#dce4e9' },
+  dark: { axis: 'rgba(225, 236, 244, 0.66)', line: '#2a394a' },
+};
+
 const Overview = () => {
   const { t } = useTranslation();
   const { timezone } = useTimezone();
+  const { isDarkMode } = useTheme();
+  const theme = isDarkMode ? 'dark' : 'light';
+  const [resolvedTrendColors, setResolvedTrendColors] = useState<
+    { theme: typeof theme; axis: string; line: string }
+  >();
+  const { axis: trendAxisColor, line: trendLineColor } =
+    resolvedTrendColors?.theme === theme ? resolvedTrendColors : trendColorFallback[theme];
   const navigate = useNavigate();
   const {
     effectiveCustomerId: customerId,
@@ -160,6 +173,26 @@ const Overview = () => {
   }, [customerId, tenantId, trendRange, startRead, t]);
 
   useEffect(() => {
+    // Read after ThemeProvider's effect has applied data-theme to the root.
+    const frame = requestAnimationFrame(() => {
+      const style = getComputedStyle(document.documentElement);
+      const color = (property: string, fallback: string) => {
+        const value = style.getPropertyValue(property).trim();
+        return value && !value.includes('var(') && (globalThis.CSS?.supports?.('color', value) ?? true)
+          ? value
+          : fallback;
+      };
+      const fallback = trendColorFallback[theme];
+      setResolvedTrendColors({
+        theme,
+        axis: color('--chart-axis', fallback.axis),
+        line: color('--line-color', fallback.line),
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [theme]);
+
+  useEffect(() => {
     if (!initialized) return;
     loadData();
     const interval = setInterval(loadData, 30000);
@@ -251,17 +284,17 @@ const Overview = () => {
       tooltip: { title: 'time', items: [{ field: 'value', name: t('overview.threatCount') }] },
       axis: {
         x: {
-          title: false, tick: false, lineStroke: 'var(--line-color)',
-          labelAutoHide: true, labelAutoRotate: false, labelFill: 'var(--chart-axis)', labelFontSize: 11,
+          title: false, tick: false, lineStroke: trendLineColor,
+          labelAutoHide: true, labelAutoRotate: false, labelFill: trendAxisColor, labelFontSize: 11,
           labelFormatter: (instant: string) => visible.has(instant) ? labels.get(instant) ?? '' : '',
         },
         y: {
-          title: false, tickCount: 5, grid: true, gridStroke: 'var(--line-color)',
-          gridLineDash: [3, 5], labelFill: 'var(--chart-axis)', labelFontSize: 11,
+          title: false, tickCount: 5, grid: true, gridStroke: trendLineColor,
+          gridLineDash: [3, 5], labelFill: trendAxisColor, labelFontSize: 11,
         },
       },
     };
-  }, [trendData, t]);
+  }, [trendData, t, trendAxisColor, trendLineColor]);
 
   const levelPieConfig = {
     data: levelDistData,
