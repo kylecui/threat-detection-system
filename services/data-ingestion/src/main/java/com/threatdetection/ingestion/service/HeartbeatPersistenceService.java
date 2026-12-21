@@ -12,7 +12,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -44,15 +43,16 @@ public class HeartbeatPersistenceService {
             throw new IllegalStateException(
                     "Heartbeat rejected because the customer is inactive, suspended or unknown");
         }
-        Instant now = Instant.now();
-        Instant snapshotInstant = heartbeat.getTimestamp().atZone(ZoneId.systemDefault()).toInstant();
+        Instant receivedAt = heartbeat.getReceivedAt();
+        Instant snapshotInstant = heartbeat.getSentAt();
         // The inventory row serializes writes for the same device across ingestion replicas.
-        boolean current = heartbeatWriteRepository.upsertInventory(heartbeat, snapshotInstant, now);
+        boolean current = heartbeatWriteRepository.upsertInventory(heartbeat, snapshotInstant, receivedAt);
 
         TopologySnapshotEntity snapshot = new TopologySnapshotEntity();
         snapshot.setDeviceId(heartbeat.getDeviceId());
         snapshot.setCustomerId(heartbeat.getCustomerId());
         snapshot.setSnapshotTime(snapshotInstant);
+        snapshot.setReceivedAt(receivedAt);
         snapshot.setTotalIpsMonitored(heartbeat.getTotalGuards());
         snapshot.setActiveDecoyCount(heartbeat.getOnlineDevices());
         snapshot.setNetworkInterfaces(heartbeat.getNetworkInterfacesJson() == null ? "[]" : heartbeat.getNetworkInterfacesJson());
@@ -64,7 +64,7 @@ public class HeartbeatPersistenceService {
             ArrayNode hosts = discoveredHosts(heartbeat);
             if (!hosts.isEmpty()) {
                 hostsUpserted = heartbeatWriteRepository.upsertHosts(
-                        heartbeat.getDeviceId(), heartbeat.getCustomerId(), hosts, now);
+                        heartbeat.getDeviceId(), heartbeat.getCustomerId(), hosts, receivedAt);
             }
         }
 

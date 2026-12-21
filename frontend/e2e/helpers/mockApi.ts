@@ -68,6 +68,7 @@ export const MOCK_ROUTES: MockRoute[] = [
   { name: "customers by tenant", path: re(`/api/v1/customers/by-tenant/${C}`), shape: "array", body: () => [F.E2E_CUSTOMER] },
   { name: "device quota", path: re(`/api/v1/customers/${C}/devices/quota`), shape: "object", body: () => F.DEVICE_QUOTA },
   { name: "device events", path: re(`/api/v1/customers/${C}/devices/${C}/events`), shape: "page", body: () => F.page([F.DEVICE_EVENT]) },
+  { name: "device heartbeats", path: re(`/api/v1/customers/${C}/devices/${C}/heartbeats`), shape: "page", body: () => F.page(F.DEVICE_HEARTBEATS) },
   { name: "device detail", path: re(`/api/v1/customers/${C}/devices/${C}`), shape: "object", body: () => F.E2E_DEVICE },
   { name: "devices", path: re(`/api/v1/customers/${C}/devices`), shape: "array", body: () => [F.E2E_DEVICE] },
   { name: "customer notification config", path: re(`/api/v1/customers/${C}/notification-config`), shape: "object", body: () => F.NOTIFICATION_CONFIG },

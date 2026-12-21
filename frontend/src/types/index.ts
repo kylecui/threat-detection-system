@@ -277,6 +277,8 @@ export interface Device {
   realHostCount?: number;
   /** Last heartbeat accepted by the ingestion pipeline. */
   lastHeartbeatAt?: string;
+  lastHeartbeatSentAt?: string;
+  lastHeartbeatReceivedAt?: string;
   /** Last raw attack event accepted for this device. */
   lastAttackAt?: string;
   /** Most recent heartbeat or raw attack event accepted by platform storage. */
@@ -298,6 +300,18 @@ export interface Device {
     | 'RECEIVING'
     | 'PROCESSING_DELAY'
     | 'PROCESSED';
+}
+
+export interface DeviceHeartbeat {
+  id: string;
+  devSerial: string;
+  protocol: 'V1' | 'V2';
+  sentAt?: string | null;
+  receivedAt?: string | null;
+  rawTime?: string | null;
+  sentryCount?: number | null;
+  realHostCount?: number | null;
+  isHealthy?: boolean | null;
 }
 
 export interface DeviceAttackEvent {

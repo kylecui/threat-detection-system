@@ -35,6 +35,7 @@ test.describe("E2E API mock contract", () => {
       ["/api/v1/customers/e2e-customer/devices", "array"],
       ["/api/v1/customers/e2e-customer/devices/quota", "object"],
       ["/api/v1/customers/e2e-customer/devices/E2E-DEVICE-0001/events", "page"],
+      ["/api/v1/customers/e2e-customer/devices/E2E-DEVICE-0001/heartbeats", "page"],
     ];
     for (const [path, shape] of cases) {
       const resolution = resolveMock(url(path));

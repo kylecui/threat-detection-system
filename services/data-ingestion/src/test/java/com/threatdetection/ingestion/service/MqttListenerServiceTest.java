@@ -8,7 +8,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -16,7 +16,10 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,12 +31,12 @@ class MqttListenerServiceTest {
         var parser = mock(V2EventParserService.class);
         var kafka = mock(KafkaProducerService.class);
         var persistence = mock(HeartbeatPersistenceService.class);
-        var heartbeat = new HeartbeatEvent("device-a", LocalDateTime.now(), 0, 0, 0);
+        var heartbeat = new HeartbeatEvent("device-a", Instant.now(), Instant.now(), 0, 0, 0);
         var attack = mock(AttackEvent.class);
         String heartbeatTopic = "jz/device-a/logs/heartbeat";
         String attackTopic = "jz/device-a/logs/attack";
-        when(parser.parseV2Event(heartbeatTopic, "{}")).thenReturn(Optional.of(heartbeat));
-        when(parser.parseV2Event(attackTopic, "{}")).thenReturn(Optional.of(attack));
+        when(parser.parseV2Event(eq(heartbeatTopic), eq("{}"), any(Instant.class))).thenReturn(Optional.of(heartbeat));
+        when(parser.parseV2Event(eq(attackTopic), eq("{}"), any(Instant.class))).thenReturn(Optional.of(attack));
 
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -46,7 +49,9 @@ class MqttListenerServiceTest {
         var meters = new SimpleMeterRegistry();
         var dispatch = new HeartbeatDispatchService(parser, persistence, meters, 1, 1, 1024, 2, 60);
         var protection = new MqttIngressProtection(meters, 10, 10, 400, 10, 60);
+        Instant beforeReceive = Instant.now();
         var listener = new MqttListenerService(new MqttProperties(), parser, kafka, dispatch, protection);
+        Instant beforeRelease;
         try {
             listener.receiveLog(publish(heartbeatTopic));
             assertTrue(started.await(3, TimeUnit.SECONDS));
@@ -58,10 +63,15 @@ class MqttListenerServiceTest {
             assertEquals(1, meters.get("ingestion.heartbeat.rejected").tag("reason", "queue_full").counter().count());
             assertEquals(1, meters.get("ingestion.heartbeat.queued").gauge().value());
         } finally {
+            beforeRelease = Instant.now();
             release.countDown();
             dispatch.shutdown();
         }
         assertEquals(2, meters.get("ingestion.heartbeat.persisted").counter().count());
+        var accepted = org.mockito.ArgumentCaptor.forClass(Instant.class);
+        verify(parser, times(2)).parseV2Event(eq(heartbeatTopic), eq("{}"), accepted.capture());
+        assertTrue(accepted.getAllValues().stream().allMatch(t ->
+                !t.isBefore(beforeReceive) && !t.isAfter(beforeRelease)));
     }
 
     @Test

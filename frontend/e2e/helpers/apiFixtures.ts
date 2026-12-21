@@ -23,6 +23,7 @@ import type {
   Customer,
   Device,
   DeviceAttackEvent,
+  DeviceHeartbeat,
   DeviceQuota,
   EscalationAnalytics,
   GroupedAlertResponse,
@@ -247,6 +248,9 @@ export const E2E_DEVICE = {
   isActive: true,
   description: "Honeypot sensor in the north datacenter rack with a deliberately long description",
   realHostCount: 12,
+  lastHeartbeatAt: "2026-12-21T02:17:46Z",
+  lastHeartbeatReceivedAt: "2026-12-21T02:17:46Z",
+  lastHeartbeatSentAt: "2026-12-21T02:17:45Z",
   heartbeatState: "ONLINE",
   dataActivityState: "ACTIVE",
   pipelineState: "PROCESSED",
@@ -254,6 +258,30 @@ export const E2E_DEVICE = {
   createdAt: T0,
   updatedAt: T0,
 } satisfies Device;
+
+export const DEVICE_HEARTBEATS = [
+  {
+    id: "v2:4",
+    devSerial: E2E_DEVICE.devSerial,
+    protocol: "V2",
+    sentAt: E2E_DEVICE.lastHeartbeatSentAt,
+    receivedAt: E2E_DEVICE.lastHeartbeatReceivedAt,
+    rawTime: "2026-12-21T10:17:45+08:00",
+    sentryCount: 25,
+    realHostCount: 12,
+    isHealthy: null,
+  },
+  {
+    id: "v1:4",
+    devSerial: E2E_DEVICE.devSerial,
+    protocol: "V1",
+    sentAt: null,
+    receivedAt: "2026-12-21T02:16:46Z",
+    sentryCount: 20,
+    realHostCount: 10,
+    isHealthy: true,
+  },
+] satisfies DeviceHeartbeat[];
 
 export const DEVICE_QUOTA = {
   customerId: "e2e-customer",

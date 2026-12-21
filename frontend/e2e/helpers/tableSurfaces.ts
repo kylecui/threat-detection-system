@@ -89,6 +89,15 @@ async function openCustomerDeviceDrawer({ page, language }: SurfaceContext) {
   await expect(page.locator(SCOPE_SELECTOR.drawer)).toBeVisible();
 }
 
+async function openCustomerDeviceTelemetry(context: SurfaceContext) {
+  await openCustomerDeviceDrawer(context);
+  const { page, language } = context;
+  await waitForRows(page, SCOPE_SELECTOR.drawer);
+  await page.locator(SCOPE_SELECTOR.drawer)
+    .getByRole("button", { name: tr(language, "customersDevices.dataFlow"), exact: true }).first().click();
+  await expect(page.locator(SCOPE_SELECTOR.modal)).toBeVisible();
+}
+
 async function loadConfigLocks({ page, language }: SurfaceContext) {
   const form = page.locator(".tds-content form").first();
   await form.locator(".ant-select").first().click();
@@ -223,16 +232,23 @@ export const TABLE_SURFACES: TableSurface[] = [
     role: "SUPER_ADMIN",
     scope: "modal",
     expectedTables: 1,
-    instances: [{ file: "pages/CustomersAndDevices/index.tsx", index: 3 }],
+    instances: [{ file: "pages/CustomersAndDevices/DeviceTelemetryModal.tsx", index: 2 }],
     enter: async (context) => {
-      await openCustomerDeviceDrawer(context);
-      await waitForRows(context.page, SCOPE_SELECTOR.drawer);
-      await context.page
-        .locator(SCOPE_SELECTOR.drawer)
-        .getByRole("button", { name: tr(context.language, "customersDevices.dataFlow"), exact: true })
-        .first()
-        .click();
-      await expect(context.page.locator(SCOPE_SELECTOR.modal)).toBeVisible();
+      await openCustomerDeviceTelemetry(context);
+      await context.page.locator(SCOPE_SELECTOR.modal)
+        .getByRole("tab", { name: tr(context.language, "customersDevices.rawAttackEvents") }).click();
+      await waitForRows(context.page, SCOPE_SELECTOR.modal);
+    },
+  },
+  {
+    id: "customers-device-heartbeats-modal",
+    route: "/admin/customers",
+    role: "SUPER_ADMIN",
+    scope: "modal",
+    expectedTables: 1,
+    instances: [{ file: "pages/CustomersAndDevices/DeviceTelemetryModal.tsx", index: 1 }],
+    enter: async (context) => {
+      await openCustomerDeviceTelemetry(context);
       await waitForRows(context.page, SCOPE_SELECTOR.modal);
     },
   },
@@ -243,7 +259,7 @@ export const TABLE_SURFACES: TableSurface[] = [
     scope: "content",
     expectedTables: 1,
     proTable: true,
-    instances: [{ file: "pages/CustomersAndDevices/index.tsx", index: 4 }],
+    instances: [{ file: "pages/CustomersAndDevices/index.tsx", index: 3 }],
     enter: async ({ page }) => openTab(page, 1),
   },
   {

@@ -112,22 +112,25 @@ test.describe("INTERACTION-006 device data-flow summary", () => {
         await expect(descriptionRow.locator(".ant-descriptions-item-label")).toHaveCount(1);
       }
 
-      // Nothing is clipped, hidden or removed: all 12 fields, each inside the body.
+      // All 13 fields, including both heartbeat clocks, fit inside the body.
       await noHorizontalOverflow(body, "modal body");
       const bodyBox = await box(body);
       expectInside(await box(summary), bodyBox, "summary");
       const labels = summary.locator(".ant-descriptions-item-label");
       const contents = summary.locator(".ant-descriptions-item-content");
-      await expect(labels).toHaveCount(12);
-      await expect(contents).toHaveCount(12);
-      for (let index = 0; index < 12; index += 1) {
+      await expect(labels).toHaveCount(13);
+      await expect(contents).toHaveCount(13);
+      for (let index = 0; index < 13; index += 1) {
         const label = labels.nth(index);
         await expect(label).toBeVisible();
         expect((await label.innerText()).trim().length, "label text").toBeGreaterThan(0);
         expectInside(await box(label), bodyBox, `label ${index + 1}`);
         expectInside(await box(contents.nth(index)), bodyBox, `value ${index + 1}`);
       }
-      for (const key of ["customersDevices.lastThreatAt", "customersDevices.heartbeatPolicy", "customersDevices.discoveredHosts"]) {
+      for (const key of [
+        "customersDevices.lastThreatAt", "customersDevices.heartbeatPolicy", "customersDevices.discoveredHosts",
+        "customersDevices.lastHeartbeatSentAt", "customersDevices.lastHeartbeatReceivedAt",
+      ]) {
         await expect(labels.filter({ hasText: tr(language, key) })).toBeVisible();
       }
 

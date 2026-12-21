@@ -36,6 +36,10 @@ public class DeviceMappingResponse {
     /** Latest heartbeat accepted from this device. Null means the platform has never seen one. */
     private Instant lastHeartbeatAt;
 
+    private Instant lastHeartbeatSentAt;
+
+    private Instant lastHeartbeatReceivedAt;
+
     /** Latest raw attack event produced by this device. */
     private Instant lastAttackAt;
 
@@ -51,13 +55,13 @@ public class DeviceMappingResponse {
     /** Deprecated compatibility alias for heartbeatState. */
     private String connectionState;
 
-    /** DISABLED, NEVER_SEEN, ONLINE, DELAYED or OFFLINE, based only on V1 heartbeats. */
+    /** DISABLED, NEVER_SEEN, ONLINE, DELAYED or OFFLINE, based on the platform receipt time of the latest V1 or V2 heartbeat. */
     private String heartbeatState;
 
     /** DISABLED, NEVER_SEEN, ACTIVE or IDLE, based on any accepted heartbeat or attack event. */
     private String dataActivityState;
 
-    /** Expected V1 Syslog heartbeat period used by the platform, in seconds. */
+    /** Expected heartbeat period used by the platform, in seconds. */
     private Long expectedHeartbeatIntervalSeconds;
 
     /** Age at which a heartbeat becomes delayed, in seconds. */
@@ -74,7 +78,7 @@ public class DeviceMappingResponse {
     }
 
     public static DeviceMappingResponse fromEntity(DeviceMapping mapping, Integer realHostCount) {
-        return fromEntity(mapping, realHostCount, null, null, null, 0L, null,
+        return fromEntity(mapping, realHostCount, null, null, null, null, 0L, null,
                 Boolean.TRUE.equals(mapping.getIsActive()) ? "NEVER_SEEN" : "DISABLED",
                 Boolean.TRUE.equals(mapping.getIsActive()) ? "NEVER_SEEN" : "DISABLED",
                 Boolean.TRUE.equals(mapping.getIsActive()) ? "NEVER_SEEN" : "DISABLED",
@@ -85,7 +89,8 @@ public class DeviceMappingResponse {
     public static DeviceMappingResponse fromEntity(
             DeviceMapping mapping,
             Integer realHostCount,
-            Instant lastHeartbeatAt,
+            Instant lastHeartbeatSentAt,
+            Instant lastHeartbeatReceivedAt,
             Instant lastAttackAt,
             Instant lastIngestedAt,
             Long attackEvents24h,
@@ -106,7 +111,9 @@ public class DeviceMappingResponse {
                 .createdAt(mapping.getCreatedAt())
                 .updatedAt(mapping.getUpdatedAt())
                 .realHostCount(realHostCount)
-                .lastHeartbeatAt(lastHeartbeatAt)
+                .lastHeartbeatAt(lastHeartbeatReceivedAt)
+                .lastHeartbeatSentAt(lastHeartbeatSentAt)
+                .lastHeartbeatReceivedAt(lastHeartbeatReceivedAt)
                 .lastAttackAt(lastAttackAt)
                 .lastIngestedAt(lastIngestedAt)
                 .attackEvents24h(attackEvents24h == null ? 0L : attackEvents24h)

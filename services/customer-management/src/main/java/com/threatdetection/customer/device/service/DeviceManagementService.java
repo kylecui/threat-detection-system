@@ -25,6 +25,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -102,7 +104,7 @@ public class DeviceManagementService {
         customerService.updateDeviceCount(customerId, (int) (currentDeviceCount + 1));
 
         log.info("Successfully bound device {} to customer {}", devSerial, customerId);
-        deviceBackfillService.backfillCustomerId(devSerial, customerId);
+        backfillAfterCommit(devSerial, customerId);
         return DeviceMappingResponse.fromEntity(saved);
     }
 
@@ -201,7 +203,7 @@ public class DeviceManagementService {
         if (response.getSucceeded() > 0) {
             customerService.updateDeviceCount(customerId, (int) (currentDeviceCount + response.getSucceeded()));
             for (String devSerial : response.getSuccessfulDevices()) {
-                deviceBackfillService.backfillCustomerId(devSerial, customerId);
+                backfillAfterCommit(devSerial, customerId);
             }
         }
 
@@ -303,6 +305,28 @@ public class DeviceManagementService {
                         "WHERE customer_id = ? AND UPPER(dev_serial) = UPPER(?) LIMIT ?) bounded_events",
                 Long.class, customerId, devSerial, deviceEventPageCountLimit);
         long total = count == null ? 0L : count;
+        if (content.size() > pageSize) {
+            total = Math.max(total, offset + content.size());
+            content = content.subList(0, pageSize);
+        }
+        return new PageImpl<>(content, pageable, total);
+    }
+
+    @Transactional(readOnly = true, timeout = 3)
+    public Page<DeviceHeartbeatResponse> getDeviceHeartbeats(String customerId, String devSerial, Pageable pageable) {
+        DeviceMapping mapping = findCurrentMapping(devSerial)
+                .filter(bound -> customerId.equals(bound.getCustomerId()))
+                .orElseThrow(() -> new DeviceNotFoundException(devSerial));
+
+        int pageSize = pageable.getPageSize();
+        long offset = pageable.getOffset();
+        List<DeviceHeartbeatResponse> content = deviceTelemetryRepository.findHeartbeatHistory(
+                customerId, mapping.getDevSerial(), pageSize + 1, offset);
+        if (content.size() <= pageSize && (!content.isEmpty() || offset == 0L)) {
+            return new PageImpl<>(content, pageable, offset + content.size());
+        }
+
+        long total = deviceTelemetryRepository.countHeartbeats(customerId, mapping.getDevSerial(), deviceEventPageCountLimit);
         if (content.size() > pageSize) {
             total = Math.max(total, offset + content.size());
             content = content.subList(0, pageSize);
@@ -584,9 +608,22 @@ public class DeviceManagementService {
         }
     }
 
+    private void backfillAfterCommit(String serial, String customerId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            deviceBackfillService.backfillCustomerId(serial, customerId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deviceBackfillService.backfillCustomerId(serial, customerId);
+            }
+        });
+    }
+
     private DeviceMappingResponse toResponse(DeviceMapping mapping, Heartbeat heartbeat, AttackSnapshot attack) {
         AttackSnapshot data = attack == null ? AttackSnapshot.empty() : attack;
-        Instant lastHeartbeatAt = heartbeat == null ? null : heartbeat.reportTime();
+        Instant lastHeartbeatAt = heartbeat == null ? null : heartbeat.receivedAt();
         boolean active = Boolean.TRUE.equals(mapping.getIsActive());
         Instant now = Instant.now();
 
@@ -614,6 +651,7 @@ public class DeviceManagementService {
         return DeviceMappingResponse.fromEntity(
                 mapping,
                 heartbeat == null ? null : heartbeat.realHostCount(),
+                heartbeat == null ? null : heartbeat.sentAt(),
                 lastHeartbeatAt,
                 data.lastAttackAt(),
                 lastIngestedAt,

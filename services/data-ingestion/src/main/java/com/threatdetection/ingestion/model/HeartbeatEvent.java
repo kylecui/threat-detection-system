@@ -1,13 +1,15 @@
 package com.threatdetection.ingestion.model;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 public class HeartbeatEvent {
 
     private String deviceId;
-    private LocalDateTime timestamp;
+    private Instant sentAt;
+    private Instant receivedAt;
+    private String rawTime;
     private int totalGuards;
     private int onlineDevices;
     private long uptimeSec;
@@ -23,38 +25,15 @@ public class HeartbeatEvent {
         this.networkInterfacesJson = "[]";
     }
 
-    public HeartbeatEvent(String deviceId, LocalDateTime timestamp, int totalGuards, int onlineDevices, long uptimeSec) {
+    public HeartbeatEvent(String deviceId, Instant sentAt, Instant receivedAt,
+                          int totalGuards, int onlineDevices, long uptimeSec) {
+        this();
         this.deviceId = deviceId;
-        this.timestamp = timestamp;
+        this.sentAt = sentAt;
+        this.receivedAt = receivedAt;
         this.totalGuards = totalGuards;
         this.onlineDevices = onlineDevices;
         this.uptimeSec = uptimeSec;
-        this.devices = new ArrayList<>();
-        this.networkInterfacesJson = "[]";
-    }
-
-    public HeartbeatEvent(
-            String deviceId,
-            LocalDateTime timestamp,
-            int totalGuards,
-            int onlineDevices,
-            long uptimeSec,
-            String customerId,
-            String firmwareVersion,
-            String networkInterfacesJson,
-            String rawTopologyJson,
-            List<DiscoveredHostData> devices
-    ) {
-        this.deviceId = deviceId;
-        this.timestamp = timestamp;
-        this.totalGuards = totalGuards;
-        this.onlineDevices = onlineDevices;
-        this.uptimeSec = uptimeSec;
-        this.customerId = customerId;
-        this.firmwareVersion = firmwareVersion;
-        this.networkInterfacesJson = networkInterfacesJson;
-        this.rawTopologyJson = rawTopologyJson;
-        this.devices = devices;
     }
 
     public String getDeviceId() {
@@ -65,13 +44,12 @@ public class HeartbeatEvent {
         this.deviceId = deviceId;
     }
 
-    public LocalDateTime getTimestamp() {
-        return timestamp;
-    }
-
-    public void setTimestamp(LocalDateTime timestamp) {
-        this.timestamp = timestamp;
-    }
+    public Instant getSentAt() { return sentAt; }
+    public void setSentAt(Instant sentAt) { this.sentAt = sentAt; }
+    public Instant getReceivedAt() { return receivedAt; }
+    public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
+    public String getRawTime() { return rawTime; }
+    public void setRawTime(String rawTime) { this.rawTime = rawTime; }
 
     public int getTotalGuards() {
         return totalGuards;

@@ -49,7 +49,7 @@ MULTI_ACTION_COLUMNS = {
     "frontend/src/pages/Configuration/AIConfig.tsx": 2,
     "frontend/src/pages/Configuration/ConfigCascading.tsx": 2,
     "frontend/src/pages/Configuration/PluginConfig.tsx": 1,
-    "frontend/src/pages/CustomersAndDevices/index.tsx": 2,
+    "frontend/src/pages/CustomersAndDevices/index.tsx": 3,
     "frontend/src/pages/TenantMgmt/index.tsx": 1,
     "frontend/src/pages/ThreatIntel/index.tsx": 1,
     "frontend/src/pages/UserMgmt/index.tsx": 1,

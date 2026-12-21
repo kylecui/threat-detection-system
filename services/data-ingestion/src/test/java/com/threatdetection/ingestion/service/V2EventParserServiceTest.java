@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.time.Instant;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,7 +68,7 @@ class V2EventParserServiceTest {
     }
 
     @Test
-    void parseHeartbeatEventReturnsHeartbeatEvent() {
+    void parseHeartbeatEventReturnsHeartbeatEvent() throws Exception {
         String payload = """
                 {
                   "v": 2,
@@ -91,7 +92,8 @@ class V2EventParserServiceTest {
                 }
                 """;
 
-        Optional<Object> parsed = parserService.parseV2Event("jz/jz-sniff-001/logs/heartbeat", payload);
+        Instant receivedAt = Instant.parse("2026-03-23T04:30:01.987654Z");
+        Optional<Object> parsed = parserService.parseV2Event("jz/jz-sniff-001/logs/heartbeat", payload, receivedAt);
 
         assertTrue(parsed.isPresent());
         assertInstanceOf(HeartbeatEvent.class, parsed.get());
@@ -100,7 +102,11 @@ class V2EventParserServiceTest {
         assertEquals(55, heartbeatEvent.getTotalGuards());
         assertEquals(120, heartbeatEvent.getOnlineDevices());
         assertEquals(86400L, heartbeatEvent.getUptimeSec());
-        assertNotNull(heartbeatEvent.getTimestamp());
+        assertEquals(Instant.parse("2026-03-23T02:30:00Z"), heartbeatEvent.getSentAt());
+        assertEquals(receivedAt, heartbeatEvent.getReceivedAt());
+        assertEquals("2026-03-23T10:30:00+08:00", heartbeatEvent.getRawTime());
+        assertEquals(heartbeatEvent.getRawTime(), new ObjectMapper().readTree(heartbeatEvent.getRawTopologyJson())
+                .get("raw_time").asText());
         assertEquals("customer-001", heartbeatEvent.getCustomerId());
         assertEquals("2.1.0", heartbeatEvent.getFirmwareVersion());
         assertEquals("[{\"name\":\"eth0\",\"ip\":\"192.168.1.1\",\"mac\":\"00:11:22:33:44:55\"}]", heartbeatEvent.getNetworkInterfacesJson());

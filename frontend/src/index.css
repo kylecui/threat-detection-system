@@ -1581,14 +1581,16 @@ html[data-theme="dark"] .tds-status-tag--info.ant-tag {
 
 /*
  * INTERACTION-006: device data-flow summary. Column count is responsive in
- * JSX (1 column below 768px); on phones the long English labels may wrap so
- * the single column fits the modal instead of being clipped.
+ * JSX (1 column below 768px). Long labels can wrap in the modal at any width.
  */
+.tds-device-flow-descriptions .ant-descriptions-item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 575px) {
   .tds-device-flow-descriptions .ant-descriptions-item-label {
     width: 40%;
-    white-space: normal;
-    overflow-wrap: break-word;
     padding-inline: 10px;
   }
 

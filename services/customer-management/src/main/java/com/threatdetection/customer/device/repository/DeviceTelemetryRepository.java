@@ -1,5 +1,6 @@
 package com.threatdetection.customer.device.repository;
 
+import com.threatdetection.customer.device.dto.DeviceHeartbeatResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -15,15 +16,67 @@ import java.util.Map;
 @Repository
 public class DeviceTelemetryRepository {
     private static final String HEARTBEAT_SQL = """
-            SELECT dcm.id, hb.report_time, hb.real_host_count
+            SELECT dcm.id, hb.sent_at, hb.received_at, hb.real_host_count
             FROM device_customer_mapping dcm
             JOIN LATERAL (
-                SELECT report_time, real_host_count
-                FROM device_status_history
-                WHERE UPPER(dev_serial) = UPPER(dcm.dev_serial)
-                ORDER BY report_time DESC LIMIT 1
+                SELECT sent_at, received_at, real_host_count FROM (
+                    (SELECT sent_at, received_at, real_host_count, id AS sort_id, 'V1' AS protocol
+                     FROM device_status_history
+                     WHERE customer_id = dcm.customer_id AND UPPER(dev_serial) = UPPER(dcm.dev_serial)
+                       AND received_at IS NOT NULL
+                     ORDER BY received_at DESC, id DESC LIMIT 1)
+                    UNION ALL
+                    (SELECT snapshot_time, received_at, active_decoy_count, snapshot_id, 'V2'
+                     FROM topology_snapshots
+                     WHERE customer_id = dcm.customer_id AND UPPER(device_id) = UPPER(dcm.dev_serial)
+                       AND received_at IS NOT NULL
+                     ORDER BY received_at DESC, snapshot_id DESC LIMIT 1)
+                ) latest
+                ORDER BY received_at DESC, sort_id DESC, protocol DESC LIMIT 1
             ) hb ON TRUE
             WHERE dcm.id IN (:ids)
+            """;
+
+    private static final String V1_HISTORY = """
+            SELECT id AS sort_id, dev_serial, 'V1' AS protocol, sent_at, received_at, raw_time,
+                   sentry_count, real_host_count, is_healthy
+            FROM device_status_history
+            WHERE customer_id = :customer AND UPPER(dev_serial) = UPPER(:serial)
+            """;
+    private static final String V2_HISTORY = """
+            SELECT snapshot_id AS sort_id, device_id AS dev_serial, 'V2' AS protocol, snapshot_time AS sent_at,
+                   received_at, raw_topology->>'raw_time' AS raw_time, total_ips_monitored AS sentry_count,
+                   active_decoy_count AS real_host_count, NULL::boolean AS is_healthy
+            FROM topology_snapshots
+            WHERE customer_id = :customer AND UPPER(device_id) = UPPER(:serial)
+            """;
+
+    // Limit each input to the amount that can contribute to this page. The normal
+    // branches can read the composite indexes in order. The fallback covers rows
+    // written with a null received_at by an older or external producer.
+    private static final String HEARTBEAT_HISTORY_SQL = """
+            SELECT * FROM (
+              (%s AND received_at IS NOT NULL ORDER BY received_at DESC, sort_id DESC LIMIT :prefix)
+              UNION ALL
+              (%s AND received_at IS NOT NULL ORDER BY received_at DESC, sort_id DESC LIMIT :prefix)
+              UNION ALL
+              (%s AND received_at IS NULL ORDER BY sent_at DESC NULLS LAST, sort_id DESC LIMIT :prefix)
+              UNION ALL
+              (%s AND received_at IS NULL ORDER BY sent_at DESC NULLS LAST, sort_id DESC LIMIT :prefix)
+            ) history
+            ORDER BY COALESCE(received_at, sent_at) DESC NULLS LAST, sort_id DESC, protocol DESC
+            LIMIT :limit OFFSET :offset
+            """.formatted(V1_HISTORY, V2_HISTORY, V1_HISTORY, V2_HISTORY);
+
+    private static final String HEARTBEAT_COUNT_SQL = """
+            SELECT COUNT(*) FROM (
+                SELECT 1 FROM device_status_history
+                WHERE customer_id = :customer AND UPPER(dev_serial) = UPPER(:serial)
+                UNION ALL
+                SELECT 1 FROM topology_snapshots
+                WHERE customer_id = :customer AND UPPER(device_id) = UPPER(:serial)
+                LIMIT :limit
+            ) bounded
             """;
 
     private static final String ATTACK_SQL = """
@@ -68,7 +121,8 @@ public class DeviceTelemetryRepository {
         Map<Long, Heartbeat> heartbeats = new HashMap<>();
         jdbc.query(HEARTBEAT_SQL, Map.of("ids", ids), rs -> {
             heartbeats.put(rs.getLong("id"), new Heartbeat(
-                    toInstant(rs.getTimestamp("report_time")), (Integer) rs.getObject("real_host_count")));
+                    toInstant(rs.getTimestamp("sent_at")), toInstant(rs.getTimestamp("received_at")),
+                    (Integer) rs.getObject("real_host_count")));
         });
         return heartbeats;
     }
@@ -90,11 +144,30 @@ public class DeviceTelemetryRepository {
         return snapshots;
     }
 
+    public List<DeviceHeartbeatResponse> findHeartbeatHistory(String customer, String serial, int limit, long offset) {
+        return jdbc.query(HEARTBEAT_HISTORY_SQL,
+                Map.of("customer", customer, "serial", serial, "limit", limit, "offset", offset, "prefix", offset + limit),
+                (rs, row) -> {
+                    String protocol = rs.getString("protocol");
+                    return new DeviceHeartbeatResponse(
+                            protocol.toLowerCase(java.util.Locale.ROOT) + ":" + rs.getLong("sort_id"),
+                            rs.getString("dev_serial"), protocol,
+                            toInstant(rs.getTimestamp("sent_at")), toInstant(rs.getTimestamp("received_at")),
+                            rs.getString("raw_time"), (Integer) rs.getObject("sentry_count"),
+                            (Integer) rs.getObject("real_host_count"), (Boolean) rs.getObject("is_healthy"));
+                });
+    }
+
+    public long countHeartbeats(String customer, String serial, int limit) {
+        return jdbc.queryForObject(HEARTBEAT_COUNT_SQL,
+                Map.of("customer", customer, "serial", serial, "limit", limit), Long.class);
+    }
+
     private static Instant toInstant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }
 
-    public record Heartbeat(Instant reportTime, Integer realHostCount) {}
+    public record Heartbeat(Instant sentAt, Instant receivedAt, Integer realHostCount) {}
 
     public record AttackSnapshot(Instant lastAttackAt, Instant lastIngestedAt,
                                  long attackEvents24h, Instant lastThreatAt) {

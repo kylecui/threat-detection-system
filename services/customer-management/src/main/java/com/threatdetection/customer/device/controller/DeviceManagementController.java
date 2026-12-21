@@ -124,6 +124,16 @@ public class DeviceManagementController {
      * Return recent raw attack events for one bound device. This endpoint is intentionally
      * paginated so the Web console never loads an unbounded event history.
      */
+    @GetMapping("/{devSerial}/heartbeats")
+    public ResponseEntity<Page<DeviceHeartbeatResponse>> getDeviceHeartbeats(
+            @PathVariable("customerId") String customerId,
+            @PathVariable("devSerial") String devSerial,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ResponseEntity.ok(deviceManagementService.getDeviceHeartbeats(
+                customerId, devSerial, PageRequest.of(Math.max(0, page), Math.max(1, Math.min(100, size)))));
+    }
+
     @GetMapping("/{devSerial}/events")
     public ResponseEntity<Page<DeviceAttackEventResponse>> getDeviceEvents(
             @PathVariable("customerId") String customerId,

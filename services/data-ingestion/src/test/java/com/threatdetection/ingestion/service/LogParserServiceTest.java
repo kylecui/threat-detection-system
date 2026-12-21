@@ -246,4 +246,30 @@ class LogParserServiceTest {
         Map<String, Integer> stats = logParserService.getParseStatistics();
         assertTrue(stats.getOrDefault("unexpected_errors", 0) > 0, "应该记录意外错误");
     }
+    @org.junit.jupiter.api.Test
+    void v1HeartbeatRetainsOffsetsLocalTimeAndUnparseableValues() {
+        String body = "syslog_version=1.0,dev_serial=serial-1,log_type=2,sentry_count=2,"
+                + "real_host_count=4,dev_start_time=1700000000,dev_end_time=-1,time=";
+        var before = java.time.Instant.now();
+        var defaultParser = new LogParserService(mappingService);
+        var local = (com.threatdetection.ingestion.model.StatusEvent)
+                defaultParser.parseLog(body + "2026-02-28 10:01:02").orElseThrow();
+        var offset = (com.threatdetection.ingestion.model.StatusEvent)
+                defaultParser.parseLog(body + "2026-02-28T03:01:02.123456+01:00").orElseThrow();
+        var utc = (com.threatdetection.ingestion.model.StatusEvent)
+                new LogParserService(mappingService, "UTC").parseLog(body + "2026-02-28 10:01:02").orElseThrow();
+        assertEquals(java.time.Instant.parse("2026-02-28T02:01:02Z"), local.getSentAt());
+        assertEquals(java.time.Instant.parse("2026-02-28T02:01:02.123456Z"), offset.getSentAt());
+        assertEquals(java.time.Instant.parse("2026-02-28T10:01:02Z"), utc.getSentAt());
+        assertEquals("2026-02-28 10:01:02", local.getRawTime());
+        assertTrue(!local.getReceivedAt().isBefore(before));
+        assertEquals(local.getHeartbeatUid(), java.util.UUID.fromString(local.getHeartbeatUid()).toString());
+        assertNotEquals(local.getHeartbeatUid(), offset.getHeartbeatUid());
+        for (String value : java.util.List.of("2026-02-30 10:01:02", "invalid clock", "")) {
+            var invalid = (com.threatdetection.ingestion.model.StatusEvent)
+                    defaultParser.parseLog(body + value).orElseThrow();
+            assertNull(invalid.getSentAt());
+            assertEquals(value, invalid.getRawTime());
+        }
+    }
 }

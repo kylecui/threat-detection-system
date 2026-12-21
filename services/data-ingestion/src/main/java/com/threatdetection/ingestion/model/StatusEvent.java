@@ -1,6 +1,7 @@
 package com.threatdetection.ingestion.model;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 public class StatusEvent {
@@ -15,6 +16,12 @@ public class StatusEvent {
     private String status;
     private String description;
     private String rawLog;
+    private String heartbeatUid;
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant sentAt;
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant receivedAt;
+    private String rawTime;
     private String schemaVersion = "1.0";
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss'Z'")
@@ -45,6 +52,15 @@ public class StatusEvent {
     }
 
     // Getters and Setters
+    public String getHeartbeatUid() { return heartbeatUid; }
+    public void setHeartbeatUid(String heartbeatUid) { this.heartbeatUid = heartbeatUid; }
+    public Instant getSentAt() { return sentAt; }
+    public void setSentAt(Instant sentAt) { this.sentAt = sentAt; }
+    public Instant getReceivedAt() { return receivedAt; }
+    public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
+    public String getRawTime() { return rawTime; }
+    public void setRawTime(String rawTime) { this.rawTime = rawTime; }
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     

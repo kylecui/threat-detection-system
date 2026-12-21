@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import java.net.URI;
 import java.nio.Buffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -168,13 +169,14 @@ public class MqttListenerService {
     }
 
     void receiveLog(Mqtt3Publish publish) {
+        Instant receivedAt = Instant.now();
         String topic = publish.getTopic().toString();
         MqttLogTopic logTopic = MqttLogTopic.parse(topic);
         int size = publish.getPayload().map(Buffer::remaining).orElse(0);
         if (logTopic != null && "heartbeat".equals(logTopic.type())) {
             String serial = logTopic.deviceId();
             if (ingressProtection.allow(serial, true) && heartbeatDispatch.allowsPayload(serial, size)) {
-                heartbeatDispatch.submit(serial, topic, publish.getPayloadAsBytes());
+                heartbeatDispatch.submit(serial, topic, publish.getPayloadAsBytes(), receivedAt);
             }
             return;
         }
@@ -183,7 +185,7 @@ public class MqttListenerService {
         }
 
         String payload = new String(publish.getPayloadAsBytes(), StandardCharsets.UTF_8);
-        v2EventParserService.parseV2Event(topic, payload).ifPresent(event -> {
+        v2EventParserService.parseV2Event(topic, payload, receivedAt).ifPresent(event -> {
             if (event instanceof AttackEvent attackEvent) {
                 kafkaProducerService.sendAttackEvent(attackEvent);
             } else if (event instanceof HeartbeatEvent heartbeatEvent) {

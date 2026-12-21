@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -51,7 +52,10 @@ public class DeviceHealthAlertConsumer {
             // 解析JSON消息
             JsonNode jsonNode = objectMapper.readTree(message);
             
-            String devSerial = jsonNode.get("devSerial").asText();
+            String devSerial = jsonNode.get("devSerial").asText().toUpperCase(Locale.ROOT);
+            String heartbeatUid = jsonNode.path("heartbeatUid").asText(null);
+            String receivedTime = jsonNode.path("receivedAt").asText(null);
+            String sentTime = jsonNode.path("sentAt").asText(null);
             int sentryCount = jsonNode.get("sentryCount").asInt();
             int realHostCount = jsonNode.get("realHostCount").asInt();
             long devStartTime = jsonNode.get("devStartTime").asLong();
@@ -60,7 +64,8 @@ public class DeviceHealthAlertConsumer {
             boolean isExpired = jsonNode.get("isExpired").asBoolean();
             boolean isExpiringSoon = jsonNode.get("isExpiringSoon").asBoolean();
             boolean isHealthy = jsonNode.get("isHealthy").asBoolean();
-            String rawLog = jsonNode.has("rawLog") ? jsonNode.get("rawLog").asText() : "";
+            String rawLog = jsonNode.path("rawLog").asText(null);
+            Instant receivedAt = receivedTime == null ? Instant.ofEpochSecond(reportTime) : Instant.parse(receivedTime);
             
             // 解析customer ID
             String customerId = mappingService.resolveCustomerId(devSerial);
@@ -70,8 +75,9 @@ public class DeviceHealthAlertConsumer {
             }
             
             // 检测状态变化
-            Optional<DeviceStatusHistory> lastStatus = 
-                deviceStatusRepository.findTopByDevSerialOrderByReportTimeDesc(devSerial);
+            Optional<DeviceStatusHistory> lastStatus = heartbeatUid == null
+                    ? deviceStatusRepository.findTopByDevSerialOrderByReportTimeDesc(devSerial)
+                    : deviceStatusRepository.findPreviousHeartbeat(devSerial, customerId, receivedAt, heartbeatUid);
             
             boolean sentryCountChanged = false;
             boolean realHostCountChanged = false;
@@ -99,7 +105,11 @@ public class DeviceHealthAlertConsumer {
             status.setRealHostCount(realHostCount);
             status.setDevStartTime(devStartTime);
             status.setDevEndTime(devEndTime);
-            status.setReportTime(Instant.ofEpochSecond(reportTime));
+            status.setReportTime(receivedAt);
+            status.setHeartbeatUid(heartbeatUid);
+            status.setReceivedAt(receivedAt);
+            status.setSentAt(sentTime == null ? null : Instant.parse(sentTime));
+            status.setRawTime(jsonNode.path("rawTime").asText(null));
             status.setIsHealthy(isHealthy);
             status.setIsExpired(isExpired);
             status.setIsExpiringSoon(isExpiringSoon);
@@ -108,7 +118,11 @@ public class DeviceHealthAlertConsumer {
             status.setRawLog(rawLog);
             
             // 保存到数据库
-            deviceStatusRepository.save(status);
+            if (heartbeatUid == null) {
+                deviceStatusRepository.save(status);
+            } else {
+                deviceStatusRepository.upsertHeartbeatHealth(status);
+            }
             
             logger.info("Saved device status: devSerial={}, customerId={}, healthy={}, expired={}, expiringSoon={}",
                        devSerial, customerId, isHealthy, isExpired, isExpiringSoon);

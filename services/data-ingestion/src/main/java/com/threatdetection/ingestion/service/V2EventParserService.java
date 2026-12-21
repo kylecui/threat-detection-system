@@ -3,6 +3,7 @@ package com.threatdetection.ingestion.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.threatdetection.ingestion.model.AttackEvent;
 import com.threatdetection.ingestion.model.AuditEvent;
 import com.threatdetection.ingestion.model.BgTrafficEvent;
@@ -36,6 +37,10 @@ public class V2EventParserService {
     }
 
     public Optional<Object> parseV2Event(String topic, String payload) {
+        return parseV2Event(topic, payload, Instant.now());
+    }
+
+    public Optional<Object> parseV2Event(String topic, String payload, Instant receivedAt) {
         try {
             JsonNode root = objectMapper.readTree(payload);
 
@@ -66,7 +71,7 @@ public class V2EventParserService {
                 case "attack":
                     return parseAttackEvent(deviceId, ts, payload, data);
                 case "heartbeat":
-                    return parseHeartbeatEvent(deviceId, ts, data);
+                    return parseHeartbeatEvent(deviceId, ts, data, receivedAt);
                 case "sniffer":
                     return parseSnifferEvent(deviceId, ts, payload, data);
                 case "threat":
@@ -130,22 +135,24 @@ public class V2EventParserService {
         return Optional.of(event);
     }
 
-    private Optional<Object> parseHeartbeatEvent(String deviceId, String ts, JsonNode data) {
+    private Optional<Object> parseHeartbeatEvent(String deviceId, String ts, JsonNode data, Instant receivedAt) {
         Integer totalGuards = getRequiredInt(data, "total_guards");
         Integer onlineDevices = getRequiredInt(data, "online_devices");
         Long uptimeSec = getRequiredLong(data, "uptime_sec");
-        LocalDateTime timestamp = parseLocalDateTime(ts);
-
-        if (totalGuards == null || onlineDevices == null || uptimeSec == null || timestamp == null) {
+        if (totalGuards == null || onlineDevices == null || uptimeSec == null) {
             logger.warn("V2 heartbeat event missing required fields: device_id={}", deviceId);
             return Optional.empty();
         }
 
-        HeartbeatEvent heartbeatEvent = new HeartbeatEvent(deviceId, timestamp, totalGuards, onlineDevices, uptimeSec);
+        Instant sentAt = OffsetDateTime.parse(ts).toInstant();
+        HeartbeatEvent heartbeatEvent = new HeartbeatEvent(deviceId, sentAt, receivedAt, totalGuards, onlineDevices, uptimeSec);
+        heartbeatEvent.setRawTime(ts);
         heartbeatEvent.setCustomerId(mappingService.resolveCustomerId(deviceId));
         heartbeatEvent.setFirmwareVersion(getOptionalText(data, "firmware_version"));
         heartbeatEvent.setNetworkInterfacesJson(extractNetworkInterfacesJson(data));
-        heartbeatEvent.setRawTopologyJson(extractRawTopologyJson(data));
+        ObjectNode rawTopology = data.deepCopy();
+        rawTopology.put("raw_time", heartbeatEvent.getRawTime());
+        heartbeatEvent.setRawTopologyJson(extractRawTopologyJson(rawTopology));
         heartbeatEvent.setDevices(parseDiscoveredHosts(data));
         return Optional.of(heartbeatEvent);
     }

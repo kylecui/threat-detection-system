@@ -22,7 +22,6 @@ import {
   Checkbox,
   Alert,
   Tooltip,
-  Steps,
 } from "antd";
 import type { TableColumnsType } from "antd";
 import {
@@ -33,17 +32,19 @@ import {
   ReloadOutlined,
   SyncOutlined,
   EyeOutlined,
+  ControlOutlined,
+  HistoryOutlined,
 } from "@ant-design/icons";
 import { ProTable } from "@ant-design/pro-components";
 import type { ActionType, ProColumns } from "@ant-design/pro-components";
 import { useTranslation } from "react-i18next";
-import type { Customer, Device, DeviceAttackEvent, DeviceQuota } from "@/types";
+import type { Customer, Device, DeviceQuota } from "@/types";
 import { CustomerStatus, SubscriptionTier } from "@/types";
 import customerService from "@/services/customer";
 import { useScope } from "@/contexts/ScopeContext";
 import PermissionGate from "@/components/PermissionGate";
 import DeviceControlPanel from "@/components/DeviceControlPanel";
-import dayjs from "dayjs";
+import DeviceTelemetryModal, { DeviceStateTag, LastHeartbeatTime } from "./DeviceTelemetryModal";
 import { formatDateTime, formatDateTimeMinute } from "@/utils/formatDateTime";
 import useSubmitGuard from "@/hooks/useSubmitGuard";
 import "../governance.css";
@@ -59,15 +60,6 @@ import { PRO_TABLE_SEARCH } from "@/components/proTableConfig";
 import { useProTableToolbar } from "@/components/useProTableToolbar";
 
 const { Text } = Typography;
-
-/**
- * INTERACTION-006: the device data-flow summary follows the viewport instead
- * of always using three desktop columns (antd breakpoints: md >= 768,
- * lg >= 992). Phones get one column, tablets two, desktops keep three.
- */
-const DEVICE_FLOW_COLUMNS = { xs: 1, sm: 1, md: 2, lg: 3, xl: 3, xxl: 3 };
-/** The description spans two cells whenever at least two columns exist. */
-const DEVICE_FLOW_DESCRIPTION_SPAN = { xs: 1, sm: 1, md: 2, lg: 2, xl: 2, xxl: 2 };
 
 type CustomerCreateValues = Partial<Customer> & {
   createAdmin?: boolean;
@@ -98,83 +90,6 @@ function credentialsForCustomer(customerId?: string) {
     adminUsername: `${normalized}-admin`,
     adminPassword: password,
     adminPasswordConfirm: password,
-  };
-}
-
-function newestTimestamp(
-  values: Array<string | undefined>,
-): string | undefined {
-  return values.reduce<string | undefined>((latest, value) => {
-    if (!value || !dayjs(value).isValid()) return latest;
-    if (!latest || dayjs(value).isAfter(dayjs(latest))) return value;
-    return latest;
-  }, undefined);
-}
-
-/**
- * Keep the status summary consistent with raw events returned by the same dialog.
- * The device-detail endpoint remains authoritative; this lower-bound merge also
- * closes the short race where the event query sees a newly committed row before
- * a previously loaded device-list snapshot is refreshed.
- */
-function reconcileDeviceTelemetry(
-  device: Device,
-  events: DeviceAttackEvent[],
-): Device {
-  if (events.length === 0) return device;
-
-  const eventAttackAt = newestTimestamp(
-    events.map((event) => event.eventTimestamp || event.receivedAt),
-  );
-  const eventIngestedAt = newestTimestamp(
-    events.map((event) => event.receivedAt || event.eventTimestamp),
-  );
-  const lastAttackAt = newestTimestamp([device.lastAttackAt, eventAttackAt]);
-  const lastIngestedAt = newestTimestamp([
-    device.lastIngestedAt,
-    eventIngestedAt,
-  ]);
-  const dayAgo = dayjs().subtract(24, "hour");
-  const recentEventsOnPage = events.filter((event) => {
-    const timestamp = event.receivedAt || event.eventTimestamp;
-    return Boolean(
-      timestamp &&
-        dayjs(timestamp).isValid() &&
-        dayjs(timestamp).isAfter(dayAgo),
-    );
-  }).length;
-
-  let pipelineState = device.pipelineState;
-  if (device.isActive !== false && lastAttackAt) {
-    if (
-      device.lastThreatAt &&
-      !dayjs(device.lastThreatAt).isBefore(dayjs(lastAttackAt))
-    ) {
-      pipelineState = "PROCESSED";
-    } else if (dayjs(lastAttackAt).isBefore(dayjs().subtract(10, "minute"))) {
-      pipelineState = "PROCESSING_DELAY";
-    } else {
-      pipelineState = "RECEIVING";
-    }
-  }
-  const dataActiveWindowSeconds = device.heartbeatDelayedAfterSeconds || 2100;
-  const hasRecentData = Boolean(
-    lastIngestedAt &&
-      dayjs().diff(dayjs(lastIngestedAt), "second") <= dataActiveWindowSeconds,
-  );
-
-  return {
-    ...device,
-    lastAttackAt,
-    lastIngestedAt,
-    attackEvents24h: Math.max(device.attackEvents24h ?? 0, recentEventsOnPage),
-    dataActivityState:
-      device.isActive === false
-        ? "DISABLED"
-        : hasRecentData
-          ? "ACTIVE"
-          : device.dataActivityState,
-    pipelineState,
   };
 }
 
@@ -216,137 +131,25 @@ const CustomersTab = () => {
   const [bindDeviceModalOpen, setBindDeviceModalOpen] = useState(false);
   const [editDeviceModalOpen, setEditDeviceModalOpen] = useState(false);
   const [currentDevice, setCurrentDevice] = useState<Device | null>(null);
-  const [deviceFlowOpen, setDeviceFlowOpen] = useState(false);
-  const [deviceEvents, setDeviceEvents] = useState<DeviceAttackEvent[]>([]);
-  const [deviceEventsLoading, setDeviceEventsLoading] = useState(false);
-  const [deviceEventsTotal, setDeviceEventsTotal] = useState(0);
-  const [deviceEventsPage, setDeviceEventsPage] = useState(1);
+  const [telemetryDevice, setTelemetryDevice] = useState<Device | null>(null);
   const [bindDeviceForm] = Form.useForm();
   const [editDeviceForm] = Form.useForm();
   const deviceMutation = useSubmitGuard();
   const createMutation = useSubmitGuard();
   const createAdmin = Form.useWatch("createAdmin", createForm);
-  const { start: startDeviceFlow, cancel: cancelDeviceFlow } = useLatestRead();
   const { start: startDeviceList, cancel: cancelDeviceList } = useLatestRead();
   const { start: startCustomers } = useLatestRead();
 
-  const loadDeviceFlow = useCallback(
-    async (device: Device, page = 1, silent = false) => {
-      if (!currentCustomer) return;
-      const customerId = currentCustomer.customerId;
-      const signal = startDeviceFlow();
-      if (!silent) setDeviceEventsLoading(true);
-      const [detailResult, eventsResult] = await Promise.allSettled([
-        customerService.getDevice(customerId, device.devSerial, signal),
-        customerService.getDeviceEvents(
-          customerId,
-          device.devSerial,
-          page - 1,
-          20,
-          signal,
-        ),
-      ]);
-
-      if (signal.aborted) return;
-
-      let refreshedDevice =
-        detailResult.status === "fulfilled" ? detailResult.value : device;
-      if (eventsResult.status === "fulfilled") {
-        const events = eventsResult.value.content || [];
-        refreshedDevice = reconcileDeviceTelemetry(refreshedDevice, events);
-        setDeviceEvents(events);
-        setDeviceEventsTotal(eventsResult.value.totalElements || 0);
-        setDeviceEventsPage(page);
-      } else if (!silent) {
-        message.error(t("customersDevices.loadDeviceEventsFailed"));
-      }
-
-      setCurrentDevice(refreshedDevice);
-      setDevices((previous) =>
-        previous.map((item) =>
-          item.devSerial.toUpperCase() ===
-          refreshedDevice.devSerial.toUpperCase()
-            ? refreshedDevice
-            : item,
-        ),
-      );
-      setDeviceEventsLoading(false);
-    },
-    [currentCustomer, startDeviceFlow, t],
-  );
-
-  const showDeviceFlow = (device: Device) => {
-    setCurrentDevice(device);
-    setDeviceEvents([]);
-    setDeviceEventsTotal(0);
-    setDeviceEventsPage(1);
-    setDeviceFlowOpen(true);
-    void loadDeviceFlow(device, 1);
-  };
-
-  const closeDeviceFlow = () => {
-    cancelDeviceFlow();
-    setDeviceEventsLoading(false);
-    setDeviceFlowOpen(false);
-  };
-
-  useEffect(() => {
-    if (
-      !deviceFlowOpen ||
-      !currentDevice ||
-      !currentCustomer ||
-      deviceEventsPage !== 1
-    )
-      return undefined;
-    const timer = window.setInterval(() => {
-      void loadDeviceFlow(currentDevice, 1, true);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [
-    currentCustomer,
-    currentDevice,
-    deviceEventsPage,
-    deviceFlowOpen,
-    loadDeviceFlow,
-  ]);
-
-  const stateTag = (
-    state?: string,
-    kind: "heartbeat" | "dataActivity" | "pipeline" = "heartbeat",
-  ) => {
-    if (!state) {
-      return (
-        <SemanticStatusTag tone="neutral">
-          {t("common.unknown")}
-        </SemanticStatusTag>
-      );
-    }
-    const tone: SemanticStatusTone =
-      state === "ONLINE" || state === "ACTIVE" || state === "PROCESSED"
-        ? "success"
-        : state === "RECEIVING"
-          ? "info"
-          : state === "DELAYED" ||
-              state === "IDLE" ||
-              state === "PROCESSING_DELAY"
-            ? "warning"
-            : state === "OFFLINE"
-              ? "danger"
-              : state === "DISABLED"
-                ? "neutral"
-                : "warning";
-    return (
-      <SemanticStatusTag tone={tone}>
-        {t(`customersDevices.${kind}State.${state}`)}
-      </SemanticStatusTag>
-    );
-  };
+  const updateTelemetryRow = useCallback((updated: Device) => {
+    setDevices(previous => previous.map(row =>
+      row.devSerial.toUpperCase() === updated.devSerial.toUpperCase() ? updated : row));
+  }, []);
 
   const loadDevices = useCallback(
     async (customerId: string, silent = false) => {
       const signal = startDeviceList();
       if (!silent) setDevicesLoading(true);
-      void customerService.getDeviceQuota(customerId, signal)
+      void customerService.getDeviceQuota(customerId, signal, silent)
         .then(quota => { if (!signal.aborted) setDeviceQuota(quota); })
         .catch(() => undefined);
       let displayed = false;
@@ -358,7 +161,7 @@ const CustomersTab = () => {
       };
       try {
         apply(await readWithCache('devices', customerId,
-          requestSignal => customerService.getDevices(customerId, requestSignal), { signal, onCached: apply }));
+          requestSignal => customerService.getDevices(customerId, requestSignal, silent), { signal, onCached: apply }));
       } catch {
         if (!silent && !displayed && !signal.aborted) message.error(t("customersDevices.loadDevicesFailed"));
       } finally {
@@ -370,10 +173,8 @@ const CustomersTab = () => {
 
   const closeDeviceDrawer = () => {
     cancelDeviceList();
-    cancelDeviceFlow();
     setDevicesLoading(false);
-    setDeviceEventsLoading(false);
-    setDeviceFlowOpen(false);
+    setTelemetryDevice(null);
     setBindDeviceModalOpen(false);
     setEditDeviceModalOpen(false);
     bindDeviceForm.resetFields();
@@ -382,13 +183,13 @@ const CustomersTab = () => {
   };
 
   useEffect(() => {
-    if (!deviceDrawerOpen || !currentCustomer || deviceFlowOpen)
+    if (!deviceDrawerOpen || !currentCustomer || telemetryDevice)
       return undefined;
     const timer = window.setInterval(() => {
       void loadDevices(currentCustomer.customerId, true);
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [currentCustomer, deviceDrawerOpen, deviceFlowOpen, loadDevices]);
+  }, [currentCustomer, deviceDrawerOpen, telemetryDevice, loadDevices]);
 
   const handleCreate = async (values: CustomerCreateValues) => {
     if (!createMutation.begin()) return;
@@ -767,14 +568,20 @@ const CustomersTab = () => {
       key: "heartbeatState",
       width: 112,
       render: (_value: string, record: Device) =>
-        stateTag(record.heartbeatState || record.connectionState, "heartbeat"),
+        <DeviceStateTag state={record.heartbeatState || record.connectionState} />,
+    },
+    {
+      title: t("customersDevices.lastHeartbeatTime"),
+      key: "lastHeartbeatReceivedAt",
+      width: 180,
+      render: (_, device) => <LastHeartbeatTime device={device} />,
     },
     {
       title: t("customersDevices.dataActivityStatus"),
       dataIndex: "dataActivityState",
       key: "dataActivityState",
       width: 112,
-      render: (value: string) => stateTag(value, "dataActivity"),
+      render: (value: string) => <DeviceStateTag state={value} kind="dataActivity" />,
     },
     {
       title: t("customersDevices.pipelineStatus"),
@@ -782,7 +589,7 @@ const CustomersTab = () => {
       key: "pipelineState",
       width: 132,
       responsive: ["xl"],
-      render: (value: string) => stateTag(value, "pipeline"),
+      render: (value: string) => <DeviceStateTag state={value} kind="pipeline" />,
     },
     {
       title: t("customersDevices.lastDataAt"),
@@ -803,7 +610,7 @@ const CustomersTab = () => {
           <TableActionButton
             label={t("customersDevices.dataFlow")}
             icon={<EyeOutlined />}
-            onClick={() => showDeviceFlow(record)}
+            onClick={() => setTelemetryDevice(record)}
           />
           <PermissionGate requiredRoles={["SUPER_ADMIN", "TENANT_ADMIN"]}>
             <TableActionButton
@@ -836,63 +643,9 @@ const CustomersTab = () => {
     },
   ];
 
-  const deviceEventColumns: TableColumnsType<DeviceAttackEvent> = [
-    {
-      title: t("common.time"),
-      dataIndex: "eventTimestamp",
-      width: 180,
-      ellipsis: true,
-      render: (value?: string) => formatDateTime(value),
-    },
-    {
-      title: "MAC",
-      dataIndex: "attackMac",
-      width: 192,
-      render: (value?: string) => (
-        <NetworkIdentifier value={value} kind="mac" />
-      ),
-    },
-    {
-      title: t("customersDevices.sourceIp"),
-      dataIndex: "attackIp",
-      width: 140,
-      ellipsis: true,
-      render: (value?: string) => (
-        <NetworkIdentifier value={value} kind="ip" />
-      ),
-    },
-    {
-      title: t("customersDevices.targetIp"),
-      dataIndex: "responseIp",
-      width: 140,
-      ellipsis: true,
-      render: (value?: string) => (
-        <NetworkIdentifier value={value} kind="ip" />
-      ),
-    },
-    {
-      title: t("customersDevices.targetPort"),
-      dataIndex: "responsePort",
-      width: 96,
-      align: "center",
-      render: (value?: number) => (
-        <NetworkIdentifier value={value} kind="port" />
-      ),
-    },
-    {
-      title: t("customersDevices.receivedAt"),
-      dataIndex: "receivedAt",
-      width: 180,
-      ellipsis: true,
-      responsive: ["lg"],
-      render: (value?: string) => formatDateTime(value),
-    },
-  ];
-
   // Scroll budgets of the columns visible at the current breakpoint
   // (both tables hide columns with `responsive`).
   const deviceScrollX = useResponsiveScrollX(deviceColumns);
-  const deviceEventScrollX = useResponsiveScrollX(deviceEventColumns);
 
   const renderCustomerFormFields = (isCreate: boolean) => (
     <Row gutter={[20, 0]}>
@@ -1295,159 +1048,15 @@ const CustomersTab = () => {
         </div>
       </Drawer>
 
-      <Modal
-        title={t("customersDevices.dataFlowTitle", {
-          serial: currentDevice?.devSerial || "",
-        })}
-        open={deviceFlowOpen}
-        onCancel={closeDeviceFlow}
-        footer={<Button onClick={closeDeviceFlow}>{t("common.close")}</Button>}
-        width={960}
-        zIndex={DEVICE_MODAL_Z_INDEX}
-      >
-        {currentDevice && (
-          <>
-            <Alert
-              showIcon
-              type={
-                currentDevice.pipelineState === "PROCESSING_DELAY" ||
-                ["DELAYED", "OFFLINE"].includes(
-                  currentDevice.heartbeatState ||
-                    currentDevice.connectionState ||
-                    "",
-                )
-                  ? "warning"
-                  : "info"
-              }
-              message={t("customersDevices.activeIsBindingOnly")}
-              style={{ marginBottom: 16 }}
-            />
-            <Descriptions
-              className="tds-detail-descriptions tds-device-flow-descriptions"
-              bordered
-              size="small"
-              column={DEVICE_FLOW_COLUMNS}
-              style={{ marginBottom: 16 }}
-            >
-              <Descriptions.Item
-                label={t("common.description")}
-                span={DEVICE_FLOW_DESCRIPTION_SPAN}
-              >
-                {currentDevice.description || "-"}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.discoveredHosts")}>
-                {currentDevice.realHostCount ?? "-"}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.bindingStatus")}>
-                <SemanticStatusTag
-                  tone={
-                    currentDevice.isActive !== false ? "success" : "neutral"
-                  }
-                >
-                  {currentDevice.isActive !== false
-                    ? t("customersDevices.active")
-                    : t("customersDevices.inactive")}
-                </SemanticStatusTag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.heartbeatStatus")}>
-                {stateTag(
-                  currentDevice.heartbeatState || currentDevice.connectionState,
-                  "heartbeat",
-                )}
-              </Descriptions.Item>
-              <Descriptions.Item
-                label={t("customersDevices.dataActivityStatus")}
-              >
-                {stateTag(currentDevice.dataActivityState, "dataActivity")}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.pipelineStatus")}>
-                {stateTag(currentDevice.pipelineState, "pipeline")}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.lastHeartbeatAt")}>
-                {formatDateTime(currentDevice.lastHeartbeatAt)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.lastAttackAt")}>
-                {formatDateTime(currentDevice.lastAttackAt)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("customersDevices.attackEvents24h")}>
-                {currentDevice.attackEvents24h ?? 0}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("common.createdAt")}>
-                {currentDevice.createdAt
-                  ? formatDateTimeMinute(
-                      typeof currentDevice.createdAt === "number"
-                        ? currentDevice.createdAt * 1000
-                        : currentDevice.createdAt,
-                    )
-                  : "-"}
-              </Descriptions.Item>
-              <Descriptions.Item
-                label={t("customersDevices.lastThreatAt")}
-                span="filled"
-              >
-                {formatDateTime(currentDevice.lastThreatAt)}
-              </Descriptions.Item>
-              <Descriptions.Item
-                label={t("customersDevices.heartbeatPolicy")}
-                span="filled"
-              >
-                {t("customersDevices.heartbeatPolicySummary", {
-                  interval: Math.round(
-                    (currentDevice.expectedHeartbeatIntervalSeconds || 1800) /
-                      60,
-                  ),
-                  delayed: Math.round(
-                    (currentDevice.heartbeatDelayedAfterSeconds || 2100) / 60,
-                  ),
-                  offline: Math.round(
-                    (currentDevice.heartbeatOfflineAfterSeconds || 3900) / 60,
-                  ),
-                })}
-              </Descriptions.Item>
-            </Descriptions>
-            <Steps
-              size="small"
-              current={
-                currentDevice.lastThreatAt
-                  ? 3
-                  : currentDevice.lastAttackAt
-                    ? 2
-                    : currentDevice.lastHeartbeatAt
-                      ? 1
-                      : 0
-              }
-              items={[
-                { title: t("customersDevices.flowBound") },
-                { title: t("customersDevices.flowHeartbeat") },
-                { title: t("customersDevices.flowRawEvent") },
-                { title: t("customersDevices.flowAssessment") },
-              ]}
-              style={{ marginBottom: 20 }}
-            />
-            <Typography.Title level={5}>
-              {t("customersDevices.recentRawEvents")}
-            </Typography.Title>
-            <Table<DeviceAttackEvent>
-              className="tds-governance-table"
-              rowKey="id"
-              size="small"
-              loading={deviceEventsLoading}
-              dataSource={deviceEvents}
-              tableLayout="fixed"
-              columns={deviceEventColumns}
-              pagination={{
-                current: deviceEventsPage,
-                pageSize: 20,
-                total: deviceEventsTotal,
-                showSizeChanger: false,
-                onChange: (page) =>
-                  currentDevice && void loadDeviceFlow(currentDevice, page),
-              }}
-              scroll={{ x: deviceEventScrollX }}
-            />
-          </>
-        )}
-      </Modal>
+      {telemetryDevice && currentCustomer && (
+        <DeviceTelemetryModal
+          key={`${currentCustomer.customerId}:${telemetryDevice.devSerial}`}
+          customerId={currentCustomer.customerId}
+          device={telemetryDevice}
+          onClose={() => setTelemetryDevice(null)}
+          onDeviceChange={updateTelemetryRow}
+        />
+      )}
 
       <Modal
         title={t("customersDevices.bindNewDevice")}
@@ -1532,38 +1141,7 @@ export const DevicesTab = () => {
 
   const { effectiveCustomerId: customerId } = useScope();
   const [controlDevice, setControlDevice] = useState<Device | null>(null);
-
-  const stateTag = (
-    state?: string,
-    kind: "heartbeat" | "dataActivity" | "pipeline" = "heartbeat",
-  ) => {
-    if (!state) {
-      return (
-        <SemanticStatusTag tone="neutral">
-          {t("common.unknown")}
-        </SemanticStatusTag>
-      );
-    }
-    const tone: SemanticStatusTone =
-      state === "ONLINE" || state === "ACTIVE" || state === "PROCESSED"
-        ? "success"
-        : state === "RECEIVING"
-          ? "info"
-          : state === "DELAYED" ||
-              state === "IDLE" ||
-              state === "PROCESSING_DELAY"
-            ? "warning"
-            : state === "OFFLINE"
-              ? "danger"
-              : state === "DISABLED"
-                ? "neutral"
-                : "warning";
-    return (
-      <SemanticStatusTag tone={tone}>
-        {t(`customersDevices.${kind}State.${state}`)}
-      </SemanticStatusTag>
-    );
-  };
+  const [telemetryDevice, setTelemetryDevice] = useState<{ customerId: string; device: Device } | null>(null);
 
   const handleBind = async () => {
     if (!deviceMutation.begin()) return;
@@ -1643,14 +1221,21 @@ export const DevicesTab = () => {
       width: 120,
       search: false,
       render: (_, record) =>
-        stateTag(record.heartbeatState || record.connectionState, "heartbeat"),
+        <DeviceStateTag state={record.heartbeatState || record.connectionState} />,
+    },
+    {
+      title: t("customersDevices.lastHeartbeatTime"),
+      dataIndex: "lastHeartbeatReceivedAt",
+      width: 180,
+      search: false,
+      render: (_, device) => <LastHeartbeatTime device={device} />,
     },
     {
       title: t("customersDevices.dataActivityStatus"),
       dataIndex: "dataActivityState",
       width: 120,
       search: false,
-      render: (_, record) => stateTag(record.dataActivityState, "dataActivity"),
+      render: (_, record) => <DeviceStateTag state={record.dataActivityState} kind="dataActivity" />,
     },
     {
       title: t("customersDevices.pipelineStatus"),
@@ -1701,12 +1286,22 @@ export const DevicesTab = () => {
     {
       title: t("common.actions"),
       valueType: "option",
-      width: 150,
+      width: 152,
       fixed: "right",
-      // INTERACTION-005: a single action renders directly (no group wrapper).
       render: (_, record) => (
-        <Space>
-        <Button size="small" onClick={() => setControlDevice(record)}>设备控制</Button>
+        <TableActions label={t("common.actions")}>
+        <TableActionButton
+          label={t("nav.deviceControl")}
+          icon={<ControlOutlined />}
+          onClick={() => setControlDevice(record)}
+        />
+        <TableActionButton
+          label={t("customersDevices.heartbeatHistory")}
+          icon={<HistoryOutlined />}
+          onClick={() => {
+            if (customerId) setTelemetryDevice({ customerId, device: record });
+          }}
+        />
         <PermissionGate requiredRoles={["SUPER_ADMIN", "TENANT_ADMIN"]}>
           <Popconfirm
             title={t("customersDevices.confirmUnbindDevice")}
@@ -1719,13 +1314,21 @@ export const DevicesTab = () => {
             />
           </Popconfirm>
         </PermissionGate>
-        </Space>
+        </TableActions>
       ),
     },
   ];
 
   return (
     <div className="tds-device-governance-workspace">
+      {telemetryDevice && telemetryDevice.customerId === customerId && (
+        <DeviceTelemetryModal
+          key={`${telemetryDevice.customerId}:${telemetryDevice.device.devSerial}`}
+          customerId={telemetryDevice.customerId}
+          device={telemetryDevice.device}
+          onClose={() => setTelemetryDevice(null)}
+        />
+      )}
       <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)} width="min(960px, 100vw)" destroyOnClose onClose={() => setControlDevice(null)}>
         {controlDevice && customerId && <DeviceControlPanel key={`${customerId}:${controlDevice.devSerial}`} customerId={customerId} devSerial={controlDevice.devSerial} />}
       </Drawer>

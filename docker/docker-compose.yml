@@ -107,6 +107,7 @@ services:
       - ./56-report-alert-json-parallel-safety.sql:/docker-entrypoint-initdb.d/56-report-alert-json-parallel-safety.sql
       - ./57-device-telemetry-indexes.sql:/docker-entrypoint-initdb.d/57-device-telemetry-indexes.sql
       - ./58-device-telemetry-summary.sql:/docker-entrypoint-initdb.d/58-device-telemetry-summary.sql
+      - ./59-device-heartbeat-timestamps.sql:/docker-entrypoint-initdb.d/59-device-heartbeat-timestamps.sql
       - ./emqx-ingestion-bootstrap.sql:/run/tds-emqx-bootstrap.sql:ro
     networks:
       - threat-detection-network
@@ -326,6 +327,7 @@ services:
       SPRING_KAFKA_PRODUCER_PROPERTIES_ENABLE_IDEMPOTENCE: "true"
       SPRING_KAFKA_PRODUCER_PROPERTIES_LINGER_MS: 10
       KAFKA_CONSUMER_CONCURRENCY: ${KAFKA_CONSUMER_CONCURRENCY:-4}
+      INGESTION_V1_LOG_TIMEZONE: ${INGESTION_V1_LOG_TIMEZONE:-Asia/Shanghai}
       INGEST_EXECUTOR_CORE_SIZE: ${INGEST_EXECUTOR_CORE_SIZE:-8}
       INGEST_EXECUTOR_MAX_SIZE: ${INGEST_EXECUTOR_MAX_SIZE:-16}
       INGEST_EXECUTOR_QUEUE_CAPACITY: ${INGEST_EXECUTOR_QUEUE_CAPACITY:-2000}

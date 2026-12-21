@@ -52,6 +52,7 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
             "56-report-alert-json-parallel-safety.sql",
             "57-device-telemetry-indexes.sql",
             "58-device-telemetry-summary.sql",
+            "59-device-heartbeat-timestamps.sql",
         ):
             sql = (ROOT / "docker" / name).read_text(encoding="utf-8")
             self.assertRegex(sql, r"\bINSERT INTO (?:public\.)?tds_schema_migrations\b", name)
@@ -75,6 +76,15 @@ class DatabaseMigrationLedgerTest(unittest.TestCase):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         name = "58-device-telemetry-summary.sql"
         previous = "57-device-telemetry-indexes.sql"
+        self.assertIn(f"./{name}:/docker-entrypoint-initdb.d/{name}", compose)
+        self.assertLess(compose.index(previous), compose.index(name))
+        self.assertLess(installer.index(previous), installer.index(name))
+
+    def test_heartbeat_timestamps_run_after_telemetry_summary(self) -> None:
+        name = "59-device-heartbeat-timestamps.sql"
+        previous = "58-device-telemetry-summary.sql"
+        compose = (ROOT / "docker/docker-compose.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn(f"./{name}:/docker-entrypoint-initdb.d/{name}", compose)
         self.assertLess(compose.index(previous), compose.index(name))
         self.assertLess(installer.index(previous), installer.index(name))

@@ -2,7 +2,7 @@ package com.threatdetection.ingestion.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.threatdetection.ingestion.model.DeviceStatusHistoryEntity;
+import java.util.Locale;
 import com.threatdetection.ingestion.repository.DeviceStatusHistoryRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,17 +47,14 @@ public class StatusEventPersistenceService {
 
             String customerId = customerMappingService.resolveCustomerId(devSerial);
 
-            DeviceStatusHistoryEntity entity = new DeviceStatusHistoryEntity();
-            entity.setDevSerial(devSerial.toUpperCase());
-            entity.setCustomerId(customerId);
-            entity.setSentryCount(sentryCount);
-            entity.setRealHostCount(realHostCount);
-            entity.setDevStartTime(devStartTime != 0 ? devStartTime : null);
-            entity.setDevEndTime(devEndTime != 0 ? devEndTime : null);
-            entity.setReportTime(Instant.now());
-            entity.setCreatedAt(Instant.now());
-
-            repository.save(entity);
+            String receivedText = node.path("receivedAt").asText(null);
+            String sentText = node.path("sentAt").asText(null);
+            Instant receivedAt = receivedText == null ? Instant.now() : Instant.parse(receivedText);
+            Instant sentAt = sentText == null ? null : Instant.parse(sentText);
+            repository.insertHeartbeat(devSerial.toUpperCase(Locale.ROOT), customerId, sentryCount, realHostCount,
+                    devStartTime != 0 ? devStartTime : null, devEndTime != 0 ? devEndTime : null,
+                    node.path("heartbeatUid").asText(null), sentAt, receivedAt,
+                    node.path("rawTime").asText(null), node.path("rawLog").asText(null));
 
             log.debug("Persisted V1 heartbeat: devSerial={}, customerId={}, realHostCount={}, sentryCount={}",
                 devSerial, customerId, realHostCount, sentryCount);

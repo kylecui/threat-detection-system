@@ -624,31 +624,23 @@ public class StreamProcessingJob {
                 }
             }
             
-            // 构建JSON消息 (将发送到 device-health-alerts topic)
-            return String.format(
-                "{\"devSerial\":\"%s\"," +
-                "\"sentryCount\":%d," +
-                "\"realHostCount\":%d," +
-                "\"devStartTime\":%d," +
-                "\"devEndTime\":%d," +
-                "\"reportTime\":%d," +
-                "\"isExpired\":%b," +
-                "\"isExpiringSoon\":%b," +
-                "\"daysUntilExpiry\":%d," +
-                "\"isHealthy\":%b," +
-                "\"rawLog\":\"%s\"}",
-                event.getDevSerial(),
-                event.getSentryCount(),
-                event.getRealHostCount(),
-                event.getDevStartTime(),
-                event.getDevEndTime(),
-                currentEpoch,
-                isExpired,
-                isExpiringSoon,
-                daysUntilExpiry,
-                !isExpired,  // 未过期则认为健康
-                event.getRawLog() != null ? event.getRawLog().replace("\"", "\\\"") : ""
-            );
+            var report = objectMapper.createObjectNode()
+                    .put("devSerial", event.getDevSerial())
+                    .put("sentryCount", event.getSentryCount())
+                    .put("realHostCount", event.getRealHostCount())
+                    .put("devStartTime", event.getDevStartTime())
+                    .put("devEndTime", event.getDevEndTime())
+                    .put("reportTime", currentEpoch)
+                    .put("isExpired", isExpired)
+                    .put("isExpiringSoon", isExpiringSoon)
+                    .put("daysUntilExpiry", daysUntilExpiry)
+                    .put("isHealthy", !isExpired)
+                    .put("rawLog", event.getRawLog())
+                    .put("heartbeatUid", event.getHeartbeatUid())
+                    .put("rawTime", event.getRawTime())
+                    .put("sentAt", event.getSentAt() == null ? null : event.getSentAt().toString())
+                    .put("receivedAt", event.getReceivedAt() == null ? null : event.getReceivedAt().toString());
+            return objectMapper.writeValueAsString(report);
         }
     }
     

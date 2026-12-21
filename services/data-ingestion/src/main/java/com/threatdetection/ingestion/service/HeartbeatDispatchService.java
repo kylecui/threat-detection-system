@@ -12,6 +12,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -87,8 +88,8 @@ class HeartbeatDispatchService {
         return false;
     }
 
-    void submit(String serial, String topic, byte[] payload) {
-        enqueue(serial, () -> parser.parseV2Event(topic, new String(payload, StandardCharsets.UTF_8))
+    void submit(String serial, String topic, byte[] payload, Instant receivedAt) {
+        enqueue(serial, () -> parser.parseV2Event(topic, new String(payload, StandardCharsets.UTF_8), receivedAt)
                 .filter(HeartbeatEvent.class::isInstance).map(HeartbeatEvent.class::cast).ifPresent(this::persist));
     }
 

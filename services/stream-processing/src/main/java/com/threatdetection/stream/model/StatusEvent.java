@@ -19,6 +19,10 @@ public class StatusEvent {
     private String status;
     private String description;
     private String rawLog;
+    private String heartbeatUid;
+    private Instant sentAt;
+    private Instant receivedAt;
+    private String rawTime;
     private String schemaVersion;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss'Z'", timezone = "UTC")
@@ -81,6 +85,15 @@ public class StatusEvent {
 
     public String getRawLog() { return rawLog; }
     public void setRawLog(String rawLog) { this.rawLog = rawLog; }
+
+    public String getHeartbeatUid() { return heartbeatUid; }
+    public void setHeartbeatUid(String heartbeatUid) { this.heartbeatUid = heartbeatUid; }
+    public Instant getSentAt() { return sentAt; }
+    public void setSentAt(Instant sentAt) { this.sentAt = sentAt; }
+    public Instant getReceivedAt() { return receivedAt; }
+    public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
+    public String getRawTime() { return rawTime; }
+    public void setRawTime(String rawTime) { this.rawTime = rawTime; }
 
     public Instant getTimestamp() { return timestamp; }
     public void setTimestamp(Instant timestamp) { this.timestamp = timestamp; }

@@ -43,6 +43,18 @@ public class DeviceStatusHistory {
     // 时间戳
     @Column(name = "report_time", nullable = false)
     private Instant reportTime;
+
+    @Column(name = "heartbeat_uid", length = 64)
+    private String heartbeatUid;
+
+    @Column(name = "sent_at")
+    private Instant sentAt;
+
+    @Column(name = "received_at")
+    private Instant receivedAt;
+
+    @Column(name = "raw_time", length = 64)
+    private String rawTime;
     
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -137,6 +149,15 @@ public class DeviceStatusHistory {
         this.devEndTime = devEndTime;
     }
     
+    public String getHeartbeatUid() { return heartbeatUid; }
+    public void setHeartbeatUid(String heartbeatUid) { this.heartbeatUid = heartbeatUid; }
+    public Instant getSentAt() { return sentAt; }
+    public void setSentAt(Instant sentAt) { this.sentAt = sentAt; }
+    public Instant getReceivedAt() { return receivedAt; }
+    public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
+    public String getRawTime() { return rawTime; }
+    public void setRawTime(String rawTime) { this.rawTime = rawTime; }
+
     public Instant getReportTime() {
         return reportTime;
     }

@@ -29,6 +29,9 @@ public class TopologySnapshotEntity {
     @Column(name = "snapshot_time", nullable = false)
     private Instant snapshotTime;
 
+    @Column(name = "received_at")
+    private Instant receivedAt;
+
     @Column(name = "total_ips_monitored", nullable = false)
     private int totalIpsMonitored;
 
@@ -74,6 +77,10 @@ public class TopologySnapshotEntity {
     public void setSnapshotTime(Instant snapshotTime) {
         this.snapshotTime = snapshotTime;
     }
+
+    public Instant getReceivedAt() { return receivedAt; }
+
+    public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
 
     public int getTotalIpsMonitored() {
         return totalIpsMonitored;

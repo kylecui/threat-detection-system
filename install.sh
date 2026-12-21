@@ -1057,7 +1057,8 @@ SQL
     55-overview-concurrent-writes.sql \
     56-report-alert-json-parallel-safety.sql \
     57-device-telemetry-indexes.sql \
-    58-device-telemetry-summary.sql; do
+    58-device-telemetry-summary.sql \
+    59-device-heartbeat-timestamps.sql; do
     migration="$TARGET_DIR/docker/$migration_name"
     [[ -f "$migration" ]] || die "Database upgrade is missing: docker/$migration_name"
 

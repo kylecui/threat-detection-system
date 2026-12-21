@@ -3,6 +3,7 @@ import type {
   Customer,
   Device,
   DeviceAttackEvent,
+  DeviceHeartbeat,
   DeviceBatchOperationResult,
   DeviceQuota,
   NetSegmentWeight,
@@ -134,10 +135,10 @@ class CustomerService {
   // ---- 设备管理 ----
 
   /** 获取客户设备列表 */
-  async getDevices(customerId: string, signal?: AbortSignal): Promise<Device[]> {
+  async getDevices(customerId: string, signal?: AbortSignal, background = false): Promise<Device[]> {
     const response = await apiClient.get(
       `/api/v1/customers/${customerId}/devices`,
-      { signal, timeout: 4_500, maxRetries: 0, suppressGlobalError: true }
+      { signal, background, timeout: 4_500, maxRetries: 0, suppressGlobalError: true }
     );
     const data = response.data;
     return Array.isArray(data) ? data : (data?.content ?? []);
@@ -148,11 +149,13 @@ class CustomerService {
     customerId: string,
     devSerial: string,
     signal?: AbortSignal,
+    background = false,
   ): Promise<Device> {
     const response = await apiClient.get<Device>(
       `/api/v1/customers/${customerId}/devices/${devSerial}`,
       {
         signal,
+        background,
         suppressGlobalError: true,
         maxRetries: 1,
       },
@@ -167,15 +170,32 @@ class CustomerService {
     page = 0,
     size = 20,
     signal?: AbortSignal,
+    background = false,
   ): Promise<PaginatedResponse<DeviceAttackEvent>> {
     const response = await apiClient.get<PaginatedResponse<DeviceAttackEvent>>(
       `/api/v1/customers/${customerId}/devices/${devSerial}/events`,
       {
         params: { page, size },
         signal,
+        background,
         suppressGlobalError: true,
         maxRetries: 1,
       },
+    );
+    return response.data;
+  }
+
+  async getDeviceHeartbeats(
+    customerId: string,
+    devSerial: string,
+    page = 0,
+    size = 20,
+    signal?: AbortSignal,
+    background = false,
+  ): Promise<PaginatedResponse<DeviceHeartbeat>> {
+    const response = await apiClient.get<PaginatedResponse<DeviceHeartbeat>>(
+      `/api/v1/customers/${encodeURIComponent(customerId)}/devices/${encodeURIComponent(devSerial)}/heartbeats`,
+      { params: { page, size }, signal, background, suppressGlobalError: true, maxRetries: 1 },
     );
     return response.data;
   }
@@ -228,10 +248,10 @@ class CustomerService {
   }
 
   /** 获取设备配额 */
-  async getDeviceQuota(customerId: string, signal?: AbortSignal): Promise<DeviceQuota> {
+  async getDeviceQuota(customerId: string, signal?: AbortSignal, background = false): Promise<DeviceQuota> {
     const response = await apiClient.get(
       `/api/v1/customers/${customerId}/devices/quota`,
-      { signal, timeout: 3_500, maxRetries: 0, suppressGlobalError: true }
+      { signal, background, timeout: 3_500, maxRetries: 0, suppressGlobalError: true }
     );
     const raw = response.data as Record<string, unknown>;
     // Backend returns availableDevices (after snake→camel transform); frontend type uses remainingQuota

@@ -22,7 +22,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -82,10 +81,13 @@ class HeartbeatPersistenceServiceTest {
         assertEquals(86400L, inventory.getUptime());
         assertNotNull(inventory.getCreatedAt());
         assertNotNull(inventory.getUpdatedAt());
-        assertNotNull(inventory.getLastSeen());
+        assertEquals(heartbeat.getSentAt(), inventory.getLastSeen());
+        assertEquals(heartbeat.getReceivedAt(), inventory.getUpdatedAt());
 
         List<TopologySnapshotEntity> snapshots = topologySnapshotRepository.findByDeviceIdOrderBySnapshotTimeDesc("jz-sniff-001");
         assertEquals(1, snapshots.size());
+        assertEquals(heartbeat.getSentAt(), snapshots.get(0).getSnapshotTime());
+        assertEquals(heartbeat.getReceivedAt(), snapshots.get(0).getReceivedAt());
         assertEquals(25, snapshots.get(0).getTotalIpsMonitored());
         assertEquals(3, snapshots.get(0).getActiveDecoyCount());
         assertNotNull(snapshots.get(0).getNetworkInterfaces());
@@ -187,7 +189,7 @@ class HeartbeatPersistenceServiceTest {
         heartbeatPersistenceService.persistHeartbeat(latest);
         var earlier = buildHeartbeat("device-a", "customer-001", "2.0.0", 1, 1, 0,
                 List.of(host("AA:BB:CC:DD:EE:01", "192.168.1.100", 1, false)));
-        earlier.setTimestamp(latest.getTimestamp().minusMinutes(1));
+        earlier.setSentAt(latest.getSentAt().minusSeconds(60));
         heartbeatPersistenceService.persistHeartbeat(earlier);
         heartbeatPersistenceService.persistHeartbeat(
                 buildHeartbeat("device-b", "customer-001", "2.1.0", 1, 1, 0,
@@ -270,7 +272,8 @@ class HeartbeatPersistenceServiceTest {
             int onlineDevices,
             List<HeartbeatEvent.DiscoveredHostData> hosts
     ) {
-        HeartbeatEvent heartbeat = new HeartbeatEvent(deviceId, LocalDateTime.now(), totalGuards, onlineDevices, uptimeSec);
+        HeartbeatEvent heartbeat = new HeartbeatEvent(deviceId, Instant.now().minusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.MICROS),
+                Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS), totalGuards, onlineDevices, uptimeSec);
         heartbeat.setCustomerId(customerId);
         heartbeat.setFirmwareVersion(firmwareVersion);
         heartbeat.setNetworkInterfacesJson("[{\"name\":\"eth0\",\"ip\":\"192.168.1.1\",\"mac\":\"00:11:22:33:44:55\"}]");

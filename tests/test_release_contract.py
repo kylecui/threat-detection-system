@@ -92,6 +92,7 @@ class ReleaseArchiveContractTest(unittest.TestCase):
             self.assertIn("docker/53-sentinel-host-investigation.sql", manifest_paths)
             self.assertIn("docker/54-security-reports.sql", manifest_paths)
             self.assertIn("docker/58-device-telemetry-summary.sql", manifest_paths)
+            self.assertIn("docker/59-device-heartbeat-timestamps.sql", manifest_paths)
             self.assertNotIn("scripts/wo08_site_load.py", manifest_paths)
             self.assertIn("services/tire/reporters/fonts/tds-report-sans.ttf", manifest_paths)
             self.assertIn("services/tire/reporters/fonts/OFL.txt", manifest_paths)
@@ -519,8 +520,9 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertIn("<TableActionButton", page)
         self.assertIn("tds-table-action-button", action_button)
         self.assertIn("aria-label={label}", action_button)
-        self.assertIn('label={t("customersDevices.discoveredHosts")}', page)
-        self.assertIn('label={t("common.createdAt")}', page)
+        modal = (ROOT / "frontend/src/pages/CustomersAndDevices/DeviceTelemetryModal.tsx").read_text(encoding="utf-8")
+        self.assertIn('label={t("customersDevices.discoveredHosts")}', modal)
+        self.assertIn('label={t("common.createdAt")}', modal)
         self.assertIn(".tds-device-management-table .ant-table-thead", styles)
         self.assertIn("white-space: nowrap", styles)
 
@@ -529,8 +531,10 @@ class ReleaseContractTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("const DEVICE_MODAL_Z_INDEX = 1300;", page)
-        self.assertEqual(page.count("zIndex={DEVICE_MODAL_Z_INDEX}"), 3)
-        self.assertIn("setDeviceFlowOpen(false);", page)
+        modal = (ROOT / "frontend/src/pages/CustomersAndDevices/DeviceTelemetryModal.tsx").read_text(encoding="utf-8")
+        self.assertEqual(page.count("zIndex={DEVICE_MODAL_Z_INDEX}"), 2)
+        self.assertIn("zIndex={1300}", modal)
+        self.assertIn("setTelemetryDevice(null);", page)
         self.assertIn("setBindDeviceModalOpen(false);", page)
         self.assertIn("setEditDeviceModalOpen(false);", page)
 
@@ -560,18 +564,17 @@ class ReleaseContractTest(unittest.TestCase):
         page = (ROOT / "frontend/src/pages/CustomersAndDevices/index.tsx").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Promise.allSettled([", page)
-        self.assertIn("customerService.getDevice(customerId, device.devSerial, signal)", page)
-        self.assertRegex(
-            page,
-            r"customerService\.getDeviceEvents\(\s*customerId,\s*device\.devSerial,\s*page - 1,\s*20,\s*signal",
-        )
-        self.assertIn("reconcileDeviceTelemetry(refreshedDevice, events)", page)
-        self.assertRegex(page, r"pipelineState\s*=\s*[\"']RECEIVING[\"']")
-        self.assertIn("setCurrentDevice(refreshedDevice)", page)
-        self.assertRegex(page, r"setDevices\(\(previous\)\s*=>\s*previous\.map")
-        self.assertIn("}, 15_000);", page)
-        self.assertIn("cancelDeviceFlow();", page)
+        modal = (ROOT / "frontend/src/pages/CustomersAndDevices/DeviceTelemetryModal.tsx").read_text(encoding="utf-8")
+        self.assertIn("Promise.allSettled([detail, history])", modal)
+        self.assertIn("customerService.getDevice(customerId, devSerial, signal, background)", modal)
+        self.assertIn("customerService.getDeviceEvents(customerId, devSerial, page - 1, PAGE_SIZE, signal, background)", modal)
+        self.assertIn("customerService.getDeviceHeartbeats(customerId, devSerial, page - 1, PAGE_SIZE, signal, background)", modal)
+        self.assertIn("reconcileDeviceTelemetry(fresh, historyResult.value)", modal)
+        self.assertRegex(modal, r"pipelineState\s*=\s*['\"]RECEIVING['\"]")
+        self.assertIn("setCurrentDevice(reconciled)", modal)
+        self.assertRegex(page, r"setDevices\(previous => previous\.map")
+        self.assertIn("REFRESH_INTERVAL = 15_000", modal)
+        self.assertIn("return cancel;", modal)
         self.assertIn("cancelDeviceList();", page)
         self.assertIn("loadDevices(currentCustomer.customerId, true)", page)
         self.assertIn("if (!silent) setDevicesLoading(true)", page)
@@ -610,6 +613,7 @@ class ReleaseContractTest(unittest.TestCase):
             ROOT / "frontend/src/pages/ThreatList/index.tsx",
             ROOT / "frontend/src/pages/AlertCenter/index.tsx",
             ROOT / "frontend/src/pages/CustomersAndDevices/index.tsx",
+            ROOT / "frontend/src/pages/CustomersAndDevices/DeviceTelemetryModal.tsx",
         ]
         combined = "\n".join(page.read_text(encoding="utf-8") for page in pages)
         self.assertIn("MAC_PATTERN", component)
@@ -637,6 +641,7 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertIn(("port_weights_migration.sql", "03-port-weights.sql"), mounts)
         self.assertNotIn(("03-port-weights.sql", "03-port-weights.sql"), mounts)
         self.assertIn(("58-device-telemetry-summary.sql", "58-device-telemetry-summary.sql"), mounts)
+        self.assertIn(("59-device-heartbeat-timestamps.sql", "59-device-heartbeat-timestamps.sql"), mounts)
         for table in (
             "port_risk_configs",
             "whitelist_config",
@@ -668,6 +673,7 @@ class ReleaseContractTest(unittest.TestCase):
         packer = importlib.util.module_from_spec(specification)
         specification.loader.exec_module(packer)
         self.assertIn(Path("docker/58-device-telemetry-summary.sql"), packer.release_files())
+        self.assertIn(Path("docker/59-device-heartbeat-timestamps.sql"), packer.release_files())
 
     def test_runtime_secrets_and_notification_provider_settings_are_packaged(self) -> None:
         template = (ROOT / ".env.example").read_text(encoding="utf-8")

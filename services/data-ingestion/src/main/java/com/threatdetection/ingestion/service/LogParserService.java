@@ -4,10 +4,21 @@ import com.threatdetection.ingestion.model.AttackEvent;
 import com.threatdetection.ingestion.model.StatusEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,10 +28,20 @@ public class LogParserService {
 
     private static final Logger logger = LoggerFactory.getLogger(LogParserService.class);
 
+    private static final DateTimeFormatter V1_LOCAL_TIME =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT);
     private final DevSerialToCustomerMappingService mappingService;
+    private final ZoneId v1Timezone;
 
     public LogParserService(DevSerialToCustomerMappingService mappingService) {
+        this(mappingService, "Asia/Shanghai");
+    }
+
+    @Autowired
+    public LogParserService(DevSerialToCustomerMappingService mappingService,
+                            @Value("${ingestion.v1.log-timezone:Asia/Shanghai}") String timezone) {
         this.mappingService = mappingService;
+        this.v1Timezone = ZoneId.of(timezone);
     }
 
     // 攻击日志解析模式 (log_type=1) - 支持完整的syslog格式
@@ -51,8 +72,8 @@ public class LogParserService {
         "sentry_count=(\\d+)\\s*,\\s*" +
         "real_host_count=(\\d+)\\s*,\\s*" +
         "dev_start_time=(\\d+)\\s*,\\s*" +
-        "dev_end_time=(-?\\d+|[0-9]{4}-[0-9]{2}-[0-9]{2})\\s*,\\s*" +
-        "time=([0-9]{4}-[0-9]{2}-[0-9]{2}\\s+[0-9]{2}:[0-9]{2}:[0-9]{2})$"
+        "dev_end_time=(-?\\d+|[0-9]{4}-[0-9]{2}-[0-9]{2})" +
+        "(?:\\s*,\\s*time=([^\\r\\n]*))?\\s*$"
     );
 
     // 数据验证模式
@@ -411,6 +432,7 @@ public class LogParserService {
      * 添加字段验证和数据清洗
      */
     private Optional<StatusEvent> parseStatusLog(String logContent) {
+        Instant receivedAt = Instant.now();
         try {
             Matcher matcher = STATUS_LOG_PATTERN.matcher(logContent);
             if (!matcher.find()) {
@@ -432,11 +454,14 @@ public class LogParserService {
             if (devStartTime == -1) return Optional.empty();
 
             long devEndTime = matcher.group(7).equals("-1") ? -1 : validateTimestamp(Long.parseLong(matcher.group(7)));
-            String time = matcher.group(8);
+            String rawTime = matcher.group(8) == null ? null : matcher.group(8).strip();
 
             StatusEvent event = new StatusEvent(devSerial, logType, sentryCount, realHostCount,
-                                              devStartTime, devEndTime, time, logContent);
-
+                                              devStartTime, devEndTime, rawTime, logContent);
+            event.setHeartbeatUid(UUID.randomUUID().toString());
+            event.setReceivedAt(receivedAt);
+            event.setRawTime(rawTime);
+            event.setSentAt(parseHeartbeatTime(rawTime));
             return Optional.of(event);
 
         } catch (NumberFormatException e) {
@@ -445,6 +470,19 @@ public class LogParserService {
         } catch (Exception e) {
             logger.error("Failed to parse status log fields: {}", logContent, e);
             return Optional.empty();
+        }
+    }
+
+    private Instant parseHeartbeatTime(String rawTime) {
+        if (rawTime == null || rawTime.isBlank()) return null;
+        try {
+            return OffsetDateTime.parse(rawTime).toInstant();
+        } catch (DateTimeParseException ignored) {
+            try {
+                return LocalDateTime.parse(rawTime, V1_LOCAL_TIME).atZone(v1Timezone).toInstant();
+            } catch (DateTimeParseException invalidTime) {
+                return null;
+            }
         }
     }
 
