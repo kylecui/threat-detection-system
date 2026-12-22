@@ -2,7 +2,8 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clearStoredSession } from '@/services/session';
 import { getBrowserTimeZone, onTimezoneChange, TIMEZONE_STORAGE_KEY } from '@/utils/timezone';
-import { TimezoneProvider, useTimezone } from '../TimezoneContext';
+import { useTimezone } from '../TimezoneContext';
+import { TimezoneProvider } from '../TimezoneProvider';
 
 afterEach(() => localStorage.clear());
 

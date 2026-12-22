@@ -47,7 +47,9 @@ public class CorsConfig {
             "Accept",
             "X-Requested-With",
             "X-Customer-Id",
-            "X-TDS-Background"
+            "X-TDS-Background",
+            "X-TDS-Config-Risk-Ack",
+            "X-TDS-Config-L1-Confirm"
         ));
         
         // 暴露的响应头

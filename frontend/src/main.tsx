@@ -5,7 +5,7 @@ import 'dayjs/locale/zh-cn';
 import './i18n';
 import App from './App';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { TimezoneProvider } from './contexts/TimezoneContext';
+import { TimezoneProvider } from './contexts/TimezoneProvider';
 import './index.css';
 
 // 配置dayjs中文

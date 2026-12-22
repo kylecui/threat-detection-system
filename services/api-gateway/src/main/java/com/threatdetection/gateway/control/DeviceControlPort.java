@@ -10,7 +10,8 @@ public interface DeviceControlPort {
     Map<String, Object> readiness();
 
     Mono<Map<String, Object>> submit(String customer, String serial, long actor, String action,
-                                    String idempotencyKey, Map<String, Object> params);
+                                    String idempotencyKey, Map<String, Object> params,
+                                    BaseYamlGuard.Confirmation confirmation);
 
     Mono<List<Map<String, Object>>> history(String customer, String serial);
 

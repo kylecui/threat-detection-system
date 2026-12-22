@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ControlJsonPreview from "./ControlJsonPreview";
 import {
   Alert,
@@ -21,14 +21,19 @@ import {
   deviceControl,
   type ControlEvent,
   type ControlRecord,
+  type ConfigRiskConfirmation,
 } from "@/services/deviceControl";
 import PermissionGate from "./PermissionGate";
 import {
   controlPhases,
+  configReceiptError,
   controlResult,
   isConfigStateAction,
 } from "@/services/controlResults";
 import DeviceControlOperations from "./DeviceControlOperations";
+import GuardedBaseYamlEditor, { ConfigRiskDialog } from "./GuardedBaseYamlEditor";
+import { at, inspectBaseYaml, isProLicense, maskControlResult, parseBaseYaml, type GuardReport } from "@/services/baseYaml";
+import { usePermission } from "@/hooks/usePermission";
 
 type ConfigDocument = {
   id: number;
@@ -93,6 +98,8 @@ export default function DeviceControlPanel({
   hostMac?: string;
 }) {
   const [modal, modalHolder] = Modal.useModal();
+  const { isSuperAdmin, hasAnyRole } = usePermission();
+  const configWriter = hasAnyRole(controlWriters);
   const [records, setRecords] = useState<ControlRecord[]>([]);
   const [ready, setReady] = useState(false);
   const [enabled, setEnabled] = useState(false);
@@ -109,6 +116,10 @@ export default function DeviceControlPanel({
   const [presence, setPresence] = useState<ControlEvent>();
   const [newViolation, setNewViolation] = useState(false);
   const [eventReads, setEventReads] = useState<string[]>([]);
+  const [riskDialog, setRiskDialog] = useState<{
+    title: string; report: GuardReport; suffix: string; epoch: number; seq: number;
+    config: Record<string, any>; diagnosticsKey: string; submit: (ack: ConfigRiskConfirmation) => Promise<void>;
+  }>();
   const scopeKey = `${customerId}\0${devSerial}`;
   const scope = useRef(scopeKey);
   const contextEpoch = useRef(0);
@@ -199,7 +210,7 @@ export default function DeviceControlPanel({
                 etag: Number(result.etag),
                 token: result.baseToken,
               });
-              const doc = result.draft || result.applied || result.observed;
+              const doc = result.draft || result.observed || result.applied;
               setYaml(doc?.yamlText || "");
               setRevision(result.draft?.id);
             }
@@ -263,6 +274,7 @@ export default function DeviceControlPanel({
     setNewViolation(false);
     setEventReads([]);
     setResultError(false);
+    setRiskDialog(undefined);
     const abort = new AbortController();
     void load(abort.signal);
     const timer = window.setInterval(() => {
@@ -361,7 +373,7 @@ export default function DeviceControlPanel({
   }, [enabled, customerId, devSerial, scopeKey, load]);
 
   const run = useCallback(
-    async (action: string, params: Record<string, unknown> = {}, background = false) => {
+    async (action: string, params: Record<string, unknown> = {}, background = false, confirmation?: ConfigRiskConfirmation) => {
       if (
         busyRef.current ||
         !mounted.current ||
@@ -384,7 +396,9 @@ export default function DeviceControlPanel({
         const fingerprint = JSON.stringify({ action, params });
         if (retry.current?.fingerprint !== fingerprint)
           retry.current = { fingerprint, key: createUuidV4() };
-        const requestOptions: [AbortSignal?, boolean?] = background ? [undefined, true] : [];
+        const requestOptions: [AbortSignal?, boolean?, ConfigRiskConfirmation?] =
+          confirmation?.riskAck || confirmation?.l1Confirm ? [undefined, background, confirmation] :
+            background ? [undefined, true] : [];
         const accepted = await deviceControl.submit(
           customerId,
           devSerial,
@@ -484,10 +498,50 @@ export default function DeviceControlPanel({
   const history = latest("config.history")?.items as
     | ConfigDocument[]
     | undefined;
+  const diagnostics = latest("channel.diagnostics");
+  const diagnosticsKey = JSON.stringify(diagnostics ?? {});
+  const observed = config.observed?.yamlText ?? "";
+  const pro = isProLicense(latest("device.status"), config, diagnostics);
+  const report = useMemo(() => inspectBaseYaml(observed, yaml, config, diagnostics ?? {}),
+    [observed, yaml, config, diagnostics]);
+  const invalid = report.errors.length > 0 || report.l1 && !isSuperAdmin;
+  const selectBaseline = (document: ConfigDocument, draft = false) => {
+    replaceText(document.yamlText, !draft);
+    setEditBase({ etag: Number(config.etag), token: config.baseToken });
+    setRevision(draft ? document.id : undefined);
+  };
+  const guardRun = (action: string, params: Record<string, unknown>, candidate: string, title: string, confirm = false) => {
+    const analysis = candidate === yaml ? report : inspectBaseYaml(observed, candidate, config, diagnostics ?? {});
+    if (analysis.errors.length || analysis.l1 && !isSuperAdmin || pro &&
+        (["config.push","task.retry"].includes(action) || analysis.changes.some(change => change.path.startsWith("threats.steering")))) {
+      setOperationError(true);
+      return;
+    }
+    if (!(analysis.l1 || analysis.l2 || confirm)) {
+      void run(action, params);
+      return;
+    }
+    const deviceId = at(parseBaseYaml(observed,true).data, "system.device_id");
+    setRiskDialog({
+      title, report: analysis, suffix: String(deviceId || devSerial).slice(-4),
+      epoch: pageEpoch, seq: editSeq.current, config, diagnosticsKey,
+      submit: (ack) => run(action,params,false,ack),
+    });
+  };
+  const retryDoc = (row: ControlRecord) => {
+    const id = controlResult(row)?.revisionId;
+    if (!Number.isSafeInteger(id)) return undefined;
+    return [config.draft,config.applied,config.desired,...history??[]]
+      .find((document?: ConfigDocument) => document?.id===id);
+  };
 
   return (
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {modalHolder}
+      {riskDialog && <ConfigRiskDialog key={riskDialog.epoch + ":" + riskDialog.seq}
+        job={riskDialog} close={() => setRiskDialog(undefined)}
+        current={riskDialog.epoch===pageEpoch && riskDialog.seq===editSeq.current && riskDialog.config===config
+          && riskDialog.diagnosticsKey===diagnosticsKey && !busy && !stale && ready}/>}
       {typeof presence?.data.online === "boolean" && (
         <Tag color={presence.data.online ? "green" : "default"}>
           {presence.data.online ? "设备在线" : "设备离线"}
@@ -589,14 +643,7 @@ export default function DeviceControlPanel({
           <Button
             key={key}
             disabled={!config[key]}
-            onClick={() => {
-              replaceText(config[key].yamlText);
-              setEditBase({
-                etag: Number(config.etag),
-                token: config.baseToken,
-              });
-              setRevision(key === "draft" ? config[key].id : undefined);
-            }}
+            onClick={() => selectBaseline(config[key], key === "draft")}
           >
             {
               {
@@ -609,46 +656,35 @@ export default function DeviceControlPanel({
           </Button>
         ))}
       </Space>
-      <Input.TextArea
-        aria-label="完整YAML配置"
-        value={yaml}
-        onChange={(event) => replaceText(event.target.value)}
-        rows={16}
-        spellCheck={false}
-        style={{ fontFamily: "monospace", tabSize: 2 }}
-      />
+      <GuardedBaseYamlEditor key={"yaml-editor:"+scopeKey} text={yaml} report={report} readonly={!configWriter}
+        superAdmin={isSuperAdmin} pro={pro} onEdit={replaceText} disabled={!observed || stale || !ready} />
       <PermissionGate
         requiredRoles={["SUPER_ADMIN", "TENANT_ADMIN", "CUSTOMER_ADMIN"]}
       >
         <Space wrap>
           <Button
-            disabled={!allowed("config.validate") || !yaml}
-            onClick={() => void run("config.validate", { yaml_text: yaml })}
+            disabled={!allowed("config.validate") || !yaml || invalid}
+            onClick={() => guardRun("config.validate", { yaml_text: yaml }, yaml, "校验高危配置？")}
           >
             校验YAML
           </Button>
           <Button
-            disabled={!allowed("config.draft") || !yaml || !editBase.token}
+            disabled={!allowed("config.draft") || !yaml || !editBase.token || invalid}
             onClick={() =>
-              void run("config.draft", {
+              guardRun("config.draft", {
                 yaml_text: yaml,
                 expected_revision: editBase.etag,
                 expected_base_token: editBase.token,
-              })
+              }, yaml, "保存高危配置草稿？")
             }
           >
             保存草稿
           </Button>
           <Button
             type="primary"
-            disabled={!allowed("config.push") || !revision || dirty}
+            disabled={!allowed("config.push") || !revision || dirty || invalid || pro}
             onClick={() =>
-              confirmAction({
-                getContainer: false,
-                title: `下发已保存草稿 #${revision}？`,
-                content: "将创建新的配置版本，设备回执后才能确认生效。",
-                onOk: () => run("config.push", { revision_id: revision }),
-              })
+              guardRun("config.push", { revision_id: revision }, yaml, `下发已保存草稿 #${revision}？`, true)
             }
           >
             下发草稿
@@ -697,18 +733,13 @@ export default function DeviceControlPanel({
                           >
                             <Button
                               size="small"
-                              disabled={!allowed("config.restore")}
+                              disabled={!allowed("config.restore") || !observed}
                               onClick={() =>
-                                confirmAction({
-                                  getContainer: false,
-                                  title: `从历史 #${doc.id} 创建新草稿？`,
-                                  onOk: () =>
-                                    run("config.restore", {
+                                    guardRun("config.restore", {
                                       revision_id: doc.id,
                                       expected_revision: editBase.etag,
                                       expected_base_token: editBase.token,
-                                    }),
-                                })
+                                    }, doc.yamlText, `从历史 #${doc.id} 创建新草稿？`, true)
                               }
                             >
                               恢复成草稿
@@ -907,6 +938,8 @@ export default function DeviceControlPanel({
             render: (_, row: ControlRecord) => {
               const phases = controlPhases(row);
               const taskId = row.result?.taskId;
+              const receipt = configReceiptError(row);
+              const taskDocument = retryDoc(row);
               const configTask =
                 row.action === "config.push" || row.action === "task.retry";
               const needsReview = phases.some((phase) =>
@@ -928,6 +961,7 @@ export default function DeviceControlPanel({
                   >
                     查询真实结果
                   </Button>
+                  {receipt && <Typography.Text type="danger" title={receipt.code}>{receipt.message}</Typography.Text>}
                   {taskId && (
                     <PermissionGate requiredRoles={controlWriters}>
                       <Space wrap>
@@ -937,9 +971,9 @@ export default function DeviceControlPanel({
                           !rolledBack && (
                             <Button
                               size="small"
-                              disabled={!allowed("task.retry")}
+                              disabled={!allowed("task.retry") || !taskDocument || pro}
                               onClick={() =>
-                                void run("task.retry", retryParams)
+                                taskDocument && guardRun("task.retry",retryParams,taskDocument.yamlText,"确认重试配置？",true)
                               }
                             >
                               重试任务
@@ -951,16 +985,9 @@ export default function DeviceControlPanel({
                           baseToken && (
                             <Button
                               size="small"
-                              disabled={!allowed("task.retry")}
+                              disabled={!allowed("task.retry") || !taskDocument || pro}
                               onClick={() =>
-                                confirmAction({
-                                  title: "确认复核重推？",
-                                  content:
-                                    "配置平台将检查当前基准，通过后创建新的配置版本和任务。",
-                                  okText: "确认重推",
-                                  cancelText: "返回",
-                                  onOk: () => run("task.retry", retryParams),
-                                })
+                                taskDocument && guardRun("task.retry",retryParams,taskDocument.yamlText,"确认复核重推？",true)
                               }
                             >
                               复核重推
@@ -998,7 +1025,7 @@ export default function DeviceControlPanel({
         ]}
         expandable={{
           expandedRowRender: (row) => (
-            <ControlJsonPreview value={row.result || {}} style={{ maxHeight: 320, overflow: "auto" }} />
+            <ControlJsonPreview value={maskControlResult(row.result || {})} style={{ maxHeight: 320, overflow: "auto" }} />
           ),
         }}
       />

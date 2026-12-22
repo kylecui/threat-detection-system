@@ -1,0 +1,274 @@
+# v1.3.0-beta.45 真机 {P}/config/base/report 上报完整 base.yaml 样本
+# 来源：192.168.2.29（jz-sniff-rn, Full Jail, v1.3.0-beta.45）磁盘 /etc/jz/base.yaml 实采
+# 说明：
+# 1. publish_base_yaml_report() 原字节读取磁盘 /etc/jz/base.yaml 进行 SHA-256 与 Base64 封装，
+#    不受 reporting_projection: v2 脱敏影响（v2 仅省略 JSON config_report / heartbeat 里的敏感键）。
+# 2. 为避免文档泄露现网真实凭据，本样本仅将 mqtt_sub.password 手工替换为占位说明；
+#    真机实际 base_yaml_report 中该字段为设备磁盘真实值，平台回推时必须原样透传，切勿下发占位符。
+# 3. threats.steering.disposals[] 为运行时持久化处置列表，云端表单应保持只读回显/原样透传。
+
+version: 1
+system:
+  device_id: adf87a07b85247e2
+  log_level: info
+  mode: bypass
+  managed_by_rswitch: false
+  data_dir: /var/lib/jz
+  run_dir: /var/run/jz
+  interfaces:
+    - name: enp2s0
+      role: monitor
+      subnet: 192.168.2.0/24
+      address: 192.168.2.177/24
+      gateway: 192.168.2.1
+      discover_devices: true
+      dynamic:
+        auto_discover: true
+        max_entries: 16384
+        ttl_hours: 0
+        max_ratio: 80
+        warmup_mode: burst
+    - name: enp3s0
+      role: monitor
+      subnet: 
+      discover_devices: true
+      vlans:
+        - { id: 3, name: VLAN, subnet: 192.168.120.0/24, address: 192.168.120.13/24, discover_devices: true, auto_discover: true, max_entries: 16384, ttl_hours: 24, max_ratio: 80, warmup_mode: burst }
+        - { id: 4, name: VLAN4, subnet: , address: dhcp, discover_devices: true, auto_discover: false, max_entries: 16384, ttl_hours: 24, max_ratio: 30, warmup_mode: normal }
+        - { id: 5, name: VLAN5, subnet: , address: dhcp, discover_devices: true, auto_discover: false, max_entries: 16384, ttl_hours: 24, max_ratio: 30, warmup_mode: normal }
+        - { id: 6, name: VLAN6, subnet: , address: dhcp, discover_devices: true, auto_discover: false, max_entries: 16384, ttl_hours: 24, max_ratio: 30, warmup_mode: normal }
+      dynamic:
+        auto_discover: false
+        max_entries: 16384
+        ttl_hours: 24
+        max_ratio: 30
+        warmup_mode: normal
+    - name: enp4s0
+      role: monitor
+      subnet: 
+      address: dhcp
+      discover_devices: true
+      dynamic:
+        auto_discover: false
+        max_entries: 16384
+        ttl_hours: 24
+        max_ratio: 30
+        warmup_mode: normal
+    - name: enp5s0
+      role: manage
+      subnet: 192.168.2.29/24
+      gateway: 192.168.2.1
+      discover_devices: false
+      dns1: 114.114.114.114
+      dns2: 8.8.8.8
+      dynamic:
+        auto_discover: false
+        max_entries: 16384
+        ttl_hours: 24
+        max_ratio: 30
+        warmup_mode: normal
+events:
+  attack_from_classifier: true
+svc_carrier:
+  enabled: true
+  auto_revert: true
+  listen_ip: "172.16.101.2"
+  portal_delivery: jail
+  ssh_delivery: jail
+  egress_policy: allow
+  egress_allow: []
+modules:
+  guard_classifier: { enabled: true, stage: 210 }
+  dispatcher: { enabled: true, stage: 212 }
+  dst_classifier: { enabled: true, stage: 211 }
+  arp_honeypot: { enabled: true, stage: 218, rate_limit_pps: 100, log_all: false }
+  icmp_honeypot: { enabled: true, stage: 221, ttl: 64, rate_limit_pps: 100 }
+  sentinel_handler: { enabled: true, stage: 215 }
+  bg_handler:
+    enabled: true
+    stage: 216
+    sample_rate: 10
+    protocols: { arp: true, dhcp: true, mdns: true, ssdp: true, lldp: false, cdp: false, stp: false, igmp: false }
+  observation_handler: { enabled: true, stage: 217, collection_mode: 0, sample_rate: 100 }
+  forensics: { enabled: true, stage: 219, max_payload_bytes: 256, sample_rate: 0 }
+  conntrack: { enabled: true, stage: 213, tcp_established_timeout: 300, tcp_closing_timeout: 30, udp_timeout: 60, redirected_timeout: 120 }
+  mgmt_plane: { enabled: true, stage: 216, enforce: true, src_limited: false, magic_enabled: false, magic_pattern: "", sources: [], virtual_ips: [] }
+  pcap_capture: { enabled: true, stage: 222, max_capture_rules: 32 }
+guards:
+  static:
+    - { ip: 192.168.2.231, mac: 4e:b3:57:bf:fa:74, vlan: 0, interface: enp2s0 }
+  dynamic: { auto_discover: true, max_entries: 16384, ttl_hours: 24, max_ratio: 30, warmup_mode: normal }
+  whitelist: []
+  frozen_ips: []
+  dhcp_exceptions:
+    - { ip: 192.168.96.2, mac: 70:85:c4:b8:04:4a }
+    - { ip: 192.168.5.1, mac: 70:85:c4:b8:04:4a }
+    - { ip: 192.168.6.1, mac: 70:85:c4:b8:04:4a }
+    - { ip: 192.168.2.1, mac: 10:e9:53:d4:67:a0 }
+fake_mac_pool: { prefix: aa:bb:cc, count: 64 }
+policies: []
+threats:
+  steering:
+    delivery: auto
+    egress_executor: false
+    escape_egress_executor: false
+    reply_executor: false
+    decoy_reply_src_mac: fake_mac
+    static_guard_yield: true
+    allow_persistent_disposals: false
+    backends:
+      - { id: 1, uid: "", ip: "172.16.100.3", nat_ip: "", name: "内置 SMB 蜜罐", type: "smb", ports: "tcp:135,udp:137,tcp:139,tcp:445", log_path: "/var/log/jz/honeypot-smb.log", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 2, uid: "", ip: "172.16.100.4", nat_ip: "", name: "内置 SSH 蜜罐 (Cowrie)", type: "ssh", ports: "tcp:22,tcp:2222", log_path: "/opt/cowrie/var/log/cowrie/cowrie.json", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 3, uid: "", ip: "172.16.100.5", nat_ip: "", name: "内置 Web 蜜罐", type: "web", ports: "tcp:80,tcp:443", log_path: "/var/log/jz/honeypot-webdb-3.jsonl", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 4, uid: "", ip: "172.16.100.6", nat_ip: "", name: "内置 MySQL 蜜罐", type: "mysql", ports: "tcp:3306", log_path: "/var/log/jz/honeypot-webdb-4.jsonl", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 5, uid: "", ip: "172.16.100.7", nat_ip: "", name: "内置 MSSQL 蜜罐", type: "mssql", ports: "tcp:1433", log_path: "/var/log/jz/honeypot-webdb-5.jsonl", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 6, uid: "", ip: "172.16.100.8", nat_ip: "", name: "内置 MSTSC/RDP 蜜罐", type: "rdp", ports: "tcp:3389", log_path: "/var/log/jz/honeypot-webdb-6.jsonl", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+      - { id: 7, uid: "", ip: "172.16.100.9", nat_ip: "", name: "内置 Redis 蜜罐", type: "redis", ports: "tcp:6379", log_path: "/var/log/jz/honeypot-webdb-7.jsonl", enabled: true, builtin: true, deployed: true, nat_mode: "dnat" }
+    rules:
+      - { sentinel_ip: "", proto: "tcp", port: 135, backend_id: 1, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "udp", port: 137, backend_id: 1, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 139, backend_id: 1, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 445, backend_id: 1, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 22, backend_id: 2, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 2222, backend_id: 2, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 80, backend_id: 3, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 443, backend_id: 3, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 3306, backend_id: 4, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 1433, backend_id: 5, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 3389, backend_id: 6, backend_uid: "", attacker_scoped: true }
+      - { sentinel_ip: "", proto: "tcp", port: 6379, backend_id: 7, backend_uid: "", attacker_scoped: true }
+    disposals:
+      - { attacker_ip: "192.168.2.47", backend_id: 2, backend_uid: "", timeout_sec: 3600, expires_at_unix: 1796892057, targets: [] }
+      - { attacker_ip: "192.168.2.47", backend_id: 3, backend_uid: "", timeout_sec: 3600, expires_at_unix: 1796796031, targets: [] }
+collector: { db_path: /var/lib/jz/jz.db, max_db_size_mb: 512, dedup_window_sec: 10, rate_limit_eps: 1000 }
+storage: { dir: , rotate: monthly, disk_alert_pct: 80, max_archive_gb: -1 }
+dedup: { attack_window_sec: 10 }
+log_ingest: { syslog_port: 5140, raw_native_days: 30, syslog_delivery: host }
+uploader: { enabled: false, platform_url: , interval_sec: 60, batch_size: 1000, tls_ca: , tls_cert: , tls_key: , compress: true }
+log:
+  format: v2
+  heartbeat_interval_sec: 1800
+  timezone: +08:00
+  syslog:
+    enabled: true
+    format: v1
+    server: 192.168.2.149
+    port: 9080
+    tls: false
+    tls_ca: 
+    tls_cert: 
+    tls_key: 
+    facility: local5
+  mqtt:
+    enabled: false
+    format: v2
+    broker: 
+    tls: false
+    tls_ca: 
+    tls_cert: 
+    tls_key: 
+    client_id: 
+    topic_prefix: 
+    qos: 1
+    keepalive_sec: 60
+    heartbeat_interval_sec: 300
+    heartbeat_max_devices: 200
+  https:
+    enabled: false
+    url: 
+    tls_cert: 
+    tls_key: 
+    interval_sec: 60
+    batch_size: 1000
+    compress: true
+api:
+  enabled: true
+  listen: 0.0.0.0:8443
+  http_listen: 
+  tls_cert: /etc/jz/tls/server.crt
+  tls_key: /etc/jz/tls/server.key
+arp_spoof:
+  enabled: false
+  interval_sec: 5
+  relay: false
+  targets: []
+discovery:
+  aggressive_mode: false
+  dhcp_probe_interval_sec: 120
+  device_expire_sec: 3600
+  oui_update_url: https://standards-oui.ieee.org/oui/oui.csv
+  oui_update_sha256: ""
+  oui_allow_http: false
+block:
+  max_concurrent: 32
+  default_timeout_sec: 300
+  whitelist: []
+mqtt_sub:
+  enabled: true
+  broker: ssl://192.168.2.245:8883
+  client_id: jz-device-adf87a07b85247e2
+  username: device-adf87a07b85247e2
+  password: "synthetic-broker-password"
+  tls:
+    enabled: true
+    ca_cert: /var/lib/jz/mqtt/ca.pem
+    client_cert: /var/lib/jz/mqtt/client.crt
+    client_key: /var/lib/jz/mqtt/client.key
+  base_yaml_sync:
+    enabled: true
+    allow_insecure_transport: false
+    max_file_bytes: 262144
+  topic_prefix: jz/adf87a07b85247e2
+  keepalive_sec: 60
+  reconnect_interval_sec: 5
+  max_reconnect_interval_sec: 300
+  qos: 1
+  heartbeat_interval_sec: 60
+  reporting_projection: legacy
+network_scopes:
+  default_scope: "external"
+  anomaly_ratio_threshold_pct: 80
+  anomaly_window_sec: 60
+  anomaly_min_packets: 100
+containment:
+  enabled: true
+  candidate_min_risk_score: 90
+  candidate_stale_hours: 24
+  risk_score_decay_hours: 0
+  merge_subnet_prefix: 24
+  audit_enabled: true
+  audit_immutable: true
+  auto_block:
+    enabled: false
+    require_risk_ack: true
+    max_ttl_seconds: 900
+    min_host_risk_score: 90
+    engine: gateway_isolate
+  bypass:
+    arp_poison_scope: subnet
+    arp_subnet_min_prefix: 24
+  switch:
+    acl_block_enabled: false
+  subnet_containment:
+    enabled: false
+    max_prefix_len: 24
+    burst_size: 1024
+    poison_interval_sec: 5
+  allowed_modes:
+    - "bypass"
+    - "switch"
+inline:
+  pair: ""
+  fail_policy: open
+policy_auto:
+  enabled: true
+  threshold: 5
+  window_sec: 300
+  ttl_sec: 3600
+  max_auto_policies: 256
+  default_action: "drop"
+  escalation: true
+route_a:
+  enabled: false
+mgmt:
+  escape_address: "169.254.100.1/16"

@@ -3,7 +3,7 @@ import { installApiMocks, type ApiMockReport } from "./mockApi";
 
 export { getApiMockReport } from "./mockApi";
 
-export type E2ERole = "SUPER_ADMIN" | "TENANT_ADMIN" | "CUSTOMER_USER";
+export type E2ERole = "SUPER_ADMIN" | "TENANT_ADMIN" | "CUSTOMER_ADMIN" | "CUSTOMER_USER";
 
 export interface E2EAuthUser {
   id: number;
@@ -33,6 +33,12 @@ const DEFAULT_USERS: Record<E2ERole, E2EAuthUser> = {
     roles: ["TENANT_ADMIN"],
     customerId: "tenant-customer-001",
     tenantId: 1001,
+  },
+  CUSTOMER_ADMIN: {
+    id: 4,
+    username: "customer-admin",
+    roles: ["CUSTOMER_ADMIN"],
+    customerId: "e2e-customer",
   },
   CUSTOMER_USER: {
     id: 3,

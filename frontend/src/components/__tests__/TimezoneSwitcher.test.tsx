@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import { TimezoneProvider } from '@/contexts/TimezoneContext';
+import { TimezoneProvider } from '@/contexts/TimezoneProvider';
 import DateTimeText from '../DateTimeText';
 import TimezoneSwitcher from '../TimezoneSwitcher';
 

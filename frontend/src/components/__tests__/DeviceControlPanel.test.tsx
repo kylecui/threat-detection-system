@@ -8,8 +8,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DeviceControlPanel from "../DeviceControlPanel";
+import { ConfigRiskDialog } from "../GuardedBaseYamlEditor";
+import beta45 from "../../../e2e/fixtures/base-beta45.yaml?raw";
+import { inspectBaseYaml, patchBaseYaml } from "@/services/baseYaml";
+import { configReceiptError, configReceiptMessages } from "@/services/controlResults";
 import DateTimeText from "../DateTimeText";
-import { TimezoneProvider } from "@/contexts/TimezoneContext";
+import { TimezoneProvider } from "@/contexts/TimezoneProvider";
 import { setTimezonePreference, TIMEZONE_STORAGE_KEY } from "@/utils/timezone";
 import {
   createUuidV4,
@@ -19,6 +23,11 @@ import {
 } from "@/services/deviceControl";
 
 const access = vi.hoisted(() => ({ role: "SUPER_ADMIN" }));
+const baseYaml = (prefix: string) => 'version: 1\nfake_mac_pool:\n  prefix: "'+prefix+'"\n';
+const prefixInput = () => screen.findByLabelText("fake_mac_pool.prefix");
+vi.mock("@/hooks/usePermission", () => ({
+  usePermission: () => ({ isSuperAdmin: access.role==="SUPER_ADMIN", hasAnyRole: (roles: string[]) => roles.includes(access.role) }),
+}));
 vi.mock("@/services/deviceControl", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/deviceControl")>()),
   deviceControl: {
@@ -76,7 +85,7 @@ describe("device control execution feedback", () => {
     action = "config.read",
     etag = 5,
     token = baseToken,
-    text = "initial: true",
+    text = baseYaml("aa:bb:cc"),
   ): ControlRecord => ({
     requestId: action,
     action,
@@ -85,6 +94,7 @@ describe("device control execution feedback", () => {
       result: {
         etag: String(etag),
         baseToken: token,
+        observed: { id: etag, yamlText: text },
         applied: { id: etag, yamlText: text },
       },
     },
@@ -102,13 +112,16 @@ describe("device control execution feedback", () => {
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
     fireEvent.click(await screen.findByText("命令与通道"));
   };
+  const modalByTitle = async (label: string) =>
+    (await screen.findByText(label,{selector:".ant-modal-title"})).closest<HTMLElement>("[role=dialog]")!;
+
   const openChannelForm = async (label: string) => {
     const button = (
       await screen.findByText(label, { selector: "button span" })
     ).closest("button")!;
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
-    return screen.findByRole("dialog", { name: label });
+    return modalByTitle(label);
   };
   const confirmButton = async (label: string) =>
     (await screen.findByText(label, { selector: "button span" })).closest(
@@ -214,7 +227,7 @@ describe("device control execution feedback", () => {
       configState(),
     ]);
     await showChannel();
-    expect(screen.queryByRole("button", { name: "修复通道" })).toBeNull();
+    expect(screen.queryByText("修复通道", { selector: "button span" })).toBeNull();
     const dialog = await openChannelForm("复核对账");
     const input =
       within(dialog).getByLabelText<HTMLTextAreaElement>("动作参数 JSON");
@@ -348,16 +361,8 @@ describe("device control execution feedback", () => {
     expect(
       screen.queryByText("复核重推", { selector: "button span" }),
     ).toBeNull();
-    const retry = screen.getAllByText("重试任务", { selector: "button span" });
-    expect(retry).toHaveLength(1);
-    fireEvent.click(retry[0]);
-    expect(deviceControl.submit).toHaveBeenCalledWith(
-      "customer-a",
-      "SERIAL-A",
-      "task.retry",
-      { task_id: "running" },
-      expect.any(String),
-    );
+    expect(await confirmButton("重试任务")).toBeDisabled();
+    expect(deviceControl.submit).not.toHaveBeenCalled();
   });
 
   it("uses the current base token for ordinary retry and confirms configuration re-pushes", async () => {
@@ -370,7 +375,7 @@ describe("device control execution feedback", () => {
       requestId: taskId,
       action,
       phase,
-      result: { taskId, result: details },
+      result: { taskId, result: { revisionId: 5, ...details } },
     });
     vi.mocked(deviceControl.history).mockResolvedValue([
       capabilities("task.retry"),
@@ -390,6 +395,8 @@ describe("device control execution feedback", () => {
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
     const retry = await confirmButton("重试任务");
     fireEvent.click(retry);
+    const retryDialog = within(await modalByTitle("确认重试配置？"));
+    fireEvent.click(retryDialog.getByText(/^确\s*认$/,{selector:"button span"}));
     expect(deviceControl.submit).toHaveBeenCalledWith(
       "customer-a",
       "SERIAL-A",
@@ -405,11 +412,9 @@ describe("device control execution feedback", () => {
     const review = within(pendingRow).getByText("复核重推").closest("button")!;
     await waitFor(() => expect(review).toBeEnabled());
     fireEvent.click(review);
-    expect(
-      await screen.findByText(/通过后创建新的配置版本和任务/),
-    ).toBeInTheDocument();
+    const reviewDialog=within(await modalByTitle("确认复核重推？"));
     expect(deviceControl.submit).toHaveBeenCalledTimes(1);
-    fireEvent.click(await confirmButton("确认重推"));
+    fireEvent.click(reviewDialog.getByText(/^确\s*认$/,{selector:"button span"}));
     expect(deviceControl.submit).toHaveBeenLastCalledWith(
       "customer-a",
       "SERIAL-A",
@@ -432,10 +437,10 @@ describe("device control execution feedback", () => {
     expect(await confirmButton("发起对账")).toBeDisabled();
 
     const refresh = () => fireEvent.click(screen.getByText("刷新结果"));
-    const editor = await screen.findByLabelText("完整YAML配置");
     vi.mocked(deviceControl.history).mockResolvedValue([configState(), cap]);
     refresh();
-    await waitFor(() => expect(editor).toHaveValue("initial: true"));
+    const editor = await prefixInput();
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
 
     const dialog = await openChannelForm("发起对账");
     expect(
@@ -448,7 +453,7 @@ describe("device control execution feedback", () => {
       "channel.reconcile.start",
       6,
       "b".repeat(64),
-      "reconciled: true",
+      baseYaml("aa:bb:dd"),
     );
     vi.mocked(deviceControl.history).mockResolvedValue([
       started,
@@ -467,15 +472,15 @@ describe("device control execution feedback", () => {
       { expected_base_token: baseToken },
       expect.any(String),
     );
-    await waitFor(() => expect(editor).toHaveValue("reconciled: true"));
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:dd"));
     expect(screen.getByText(/编辑基线：6/)).toBeInTheDocument();
 
-    fireEvent.change(editor, { target: { value: "local: unsaved" } });
+    fireEvent.change(editor, { target: { value: "aa:bb:ee" } });
     const reviewed = configState(
       "channel.reconcile.review",
       7,
       "c".repeat(64),
-      "reviewed: true",
+      baseYaml("aa:bb:ff"),
     );
     vi.mocked(deviceControl.history).mockResolvedValue([
       reviewed,
@@ -492,7 +497,7 @@ describe("device control execution feedback", () => {
         ).value,
       ),
     ).toMatchObject({ expected_base_token: "c".repeat(64) });
-    expect(editor).toHaveValue("local: unsaved");
+    expect(editor).toHaveValue("aa:bb:ee");
     expect(screen.getByText(/编辑基线：6/)).toBeInTheDocument();
     fireEvent.click(
       within(reviewDialog).getByText(/取\s*消/, { selector: "button span" }),
@@ -503,7 +508,7 @@ describe("device control execution feedback", () => {
       "SERIAL-A",
       "config.draft",
       {
-        yaml_text: "local: unsaved",
+        yaml_text: baseYaml("aa:bb:ee"),
         expected_revision: 6,
         expected_base_token: "b".repeat(64),
       },
@@ -526,19 +531,19 @@ describe("device control execution feedback", () => {
         result: {
           etag: "5",
           baseToken: "a".repeat(64),
-          applied: { id: 5, yamlText: text },
+          observed: { id: 5, yamlText: text },
         },
       },
     });
     const cap = capabilities("config.read", "lock.read", "violation.list");
     vi.mocked(deviceControl.history).mockResolvedValue([
       cap,
-      read("old", "initial: true"),
+      read("old", baseYaml("aa:bb:cc")),
     ]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
-    const editor = await screen.findByLabelText("完整YAML配置");
-    await waitFor(() => expect(editor).toHaveValue("initial: true"));
-    fireEvent.change(editor, { target: { value: "unsaved: true" } });
+    const editor = await prefixInput();
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
+    fireEvent.change(editor, { target: { value: "aa:bb:dd" } });
     await waitFor(() =>
       expect(deviceControl.subscribeEvents).toHaveBeenCalled(),
     );
@@ -569,7 +574,7 @@ describe("device control execution feedback", () => {
       ],
     });
     vi.mocked(deviceControl.history).mockResolvedValue([
-      read("new", "remote: changed"),
+      read("new", baseYaml("aa:bb:ee")),
       cap,
     ]);
     await act(async () => notify());
@@ -581,7 +586,7 @@ describe("device control execution feedback", () => {
       ).toEqual(["config.read", "lock.read", "violation.list"]),
     );
     expect(vi.mocked(deviceControl.submit).mock.calls.every(call => call[6] === true)).toBe(true);
-    expect(editor).toHaveValue("unsaved: true");
+    expect(editor).toHaveValue("aa:bb:dd");
   });
 
   it("never presents Broker acceptance as device success", async () => {
@@ -611,7 +616,7 @@ describe("device control execution feedback", () => {
           result: {
             etag: "5",
             baseToken: "a".repeat(64),
-            applied: { id: 5, yamlText: "initial: true" },
+            observed: { id: 5, yamlText: baseYaml("aa:bb:cc") },
           },
         },
       },
@@ -621,16 +626,16 @@ describe("device control execution feedback", () => {
       <DateTimeText value="2026-12-21T07:00:00Z" />
       <DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />
     </TimezoneProvider>);
-    const editor = await screen.findByLabelText("完整YAML配置");
-    await waitFor(() => expect(editor).toHaveValue("initial: true"));
-    fireEvent.change(editor, { target: { value: "local: unsaved" } });
+    const editor = await prefixInput();
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
+    fireEvent.change(editor, { target: { value: "aa:bb:ee" } });
     act(() => { setTimezonePreference("Asia/Shanghai"); });
     expect(screen.getByText("2026-12-21 15:00:00")).toBeInTheDocument();
-    expect(screen.getByLabelText("完整YAML配置")).toBe(editor);
-    expect(editor).toHaveValue("local: unsaved");
+    expect(await prefixInput()).toBe(editor);
+    expect(editor).toHaveValue("aa:bb:ee");
     fireEvent.click(screen.getByText("刷新结果"));
     await waitFor(() => expect(deviceControl.history).toHaveBeenCalledTimes(2));
-    expect(editor).toHaveValue("local: unsaved");
+    expect(editor).toHaveValue("aa:bb:ee");
   });
 
   it("requires reading the registered action capabilities before writes", async () => {
@@ -686,7 +691,8 @@ describe("device control execution feedback", () => {
           result: {
             etag: "5",
             baseToken: "a".repeat(64),
-            draft: { id: 5, yamlText: "initial: true" },
+            draft: { id: 5, yamlText: baseYaml("aa:bb:cc") },
+            observed: { id: 4, yamlText: baseYaml("aa:bb:cc") },
           },
         },
       },
@@ -700,9 +706,9 @@ describe("device control execution feedback", () => {
         }),
     );
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
-    const editor = await screen.findByLabelText("完整YAML配置");
-    await waitFor(() => expect(editor).toHaveValue("initial: true"));
-    fireEvent.change(editor, { target: { value: "submitted: true" } });
+    const editor = await prefixInput();
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
+    fireEvent.change(editor, { target: { value: "aa:bb:dd" } });
     fireEvent.click(screen.getByText("保存草稿"));
     await waitFor(() =>
       expect(deviceControl.submit).toHaveBeenCalledWith(
@@ -710,14 +716,14 @@ describe("device control execution feedback", () => {
         "SERIAL-A",
         "config.draft",
         {
-          yaml_text: "submitted: true",
+          yaml_text: baseYaml("aa:bb:dd"),
           expected_revision: 5,
           expected_base_token: "a".repeat(64),
         },
         expect.any(String),
       ),
     );
-    fireEvent.change(editor, { target: { value: "newer: unsaved" } });
+    fireEvent.change(editor, { target: { value: "aa:bb:ee" } });
     vi.mocked(deviceControl.history).mockResolvedValue([
       {
         requestId: "saved",
@@ -727,7 +733,7 @@ describe("device control execution feedback", () => {
           result: {
             id: 6,
             baseToken: "a".repeat(64),
-            yamlText: "submitted: true",
+            yamlText: baseYaml("aa:bb:dd"),
           },
         },
       },
@@ -741,7 +747,7 @@ describe("device control execution feedback", () => {
     await waitFor(() =>
       expect(screen.getByText(/草稿版本：6/)).toBeInTheDocument(),
     );
-    expect(editor).toHaveValue("newer: unsaved");
+    expect(editor).toHaveValue("aa:bb:ee");
     expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
     expect(
       screen.getByText("仍有未保存编辑；已保存的旧草稿不会包含这些输入。"),
@@ -764,7 +770,7 @@ describe("device control execution feedback", () => {
                 result: {
                   etag: "9",
                   baseToken: "b".repeat(64),
-                  applied: { id: 9, yamlText: "device: B" },
+                  observed: { id: 9, yamlText: baseYaml("aa:bb:22") },
                 },
               },
             },
@@ -776,8 +782,8 @@ describe("device control execution feedback", () => {
     view.rerender(
       <DeviceControlPanel customerId="customer-b" devSerial="SERIAL-B" />,
     );
-    const editor = screen.getByLabelText("完整YAML配置");
-    await waitFor(() => expect(editor).toHaveValue("device: B"));
+    const editor = await prefixInput();
+    await waitFor(() => expect(editor).toHaveValue("aa:bb:22"));
     finishA([
       {
         requestId: "read-a",
@@ -787,12 +793,127 @@ describe("device control execution feedback", () => {
           result: {
             etag: "1",
             baseToken: "a".repeat(64),
-            applied: { id: 1, yamlText: "device: A" },
+            observed: { id: 1, yamlText: baseYaml("aa:bb:11") },
           },
         },
       },
     ]);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(editor).toHaveValue("device: B");
+    expect(editor).toHaveValue("aa:bb:22");
   });
+  it.each(["CUSTOMER_USER","CUSTOMER_ADMIN","TENANT_ADMIN","SUPER_ADMIN"])("keeps YAML read-only and gates L1 for %s", async role => {
+    access.role=role;
+    vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.draft"),configState("config.read",5,baseToken,beta45)]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
+    await screen.findByRole("tab",{name:"哨兵与防护名单"});
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
+    expect(screen.queryByLabelText("完整YAML配置")).toBeNull();
+    fireEvent.click(screen.getByRole("tab",{name:"eBPF 模块与系统基线"}));
+    fireEvent.click(screen.getByText("L1 系统 / 网口 / 通道高危区"));
+    const value=await screen.findByLabelText("mqtt_sub.keepalive_sec");
+    expect(value).toBeDisabled();
+    const unlock=screen.queryByRole("switch",{name:"解锁 L1 单机高危编辑"});
+    if (role!=="SUPER_ADMIN") expect(unlock).toBeNull();
+    else {
+      fireEvent.click(unlock!);
+      expect(value).toBeEnabled();
+    }
+    fireEvent.click(screen.getByText("只读 YAML 与变更 Diff"));
+    const preview=screen.getByLabelText("脱敏只读 YAML");
+    expect(preview).toHaveTextContent("••••••••");
+    expect(preview).not.toHaveTextContent("synthetic-broker-password");
+  });
+
+  it("requires high-risk acknowledgement before saving and keeps it separate from YAML", async () => {
+    access.role="CUSTOMER_ADMIN";
+    const unsafe=patchBaseYaml(beta45,["containment","auto_block","enabled"],true);
+    const read=configState("config.read",5,baseToken,beta45);
+    read.result!.result!.draft={id:5,yamlText:unsafe};
+    vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.draft"),read]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
+    const save=await confirmButton("保存草稿");
+    await waitFor(()=>expect(save).toBeEnabled());
+    fireEvent.click(save);
+    const dialog=await screen.findByRole("dialog",{name:"保存高危配置草稿？"});
+    expect(within(dialog).getByText("L2 主动防御风险")).toBeInTheDocument();
+    expect(deviceControl.submit).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button",{name:"确认高危修改"}));
+    await waitFor(()=>expect(deviceControl.submit).toHaveBeenCalledWith("customer-a","SERIAL-A","config.draft",
+      {yaml_text:unsafe,expected_revision:5,expected_base_token:baseToken},expect.any(String),undefined,false,{riskAck:true}));
+  });
+
+  it("checks the target suffix and knowledge checkbox for a super-admin L1 change", async () => {
+    const changed=patchBaseYaml(beta45,["mqtt_sub","keepalive_sec"],47);
+    const read=configState("config.read",5,baseToken,beta45);
+    read.result!.result!.draft={id:5,yamlText:changed};
+    vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.push"),read]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
+    const button=await confirmButton("下发草稿");
+    await waitFor(()=>expect(button).toBeEnabled());
+    fireEvent.click(button);
+    const dialog=await screen.findByRole("dialog",{name:/下发已保存草稿/});
+    const confirm=within(dialog).getByRole("button",{name:"确认断联级修改"});
+    expect(confirm).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    const suffix=/^ {2}device_id:\s*['"]?([a-z0-9]+)/im.exec(beta45)![1].slice(-4).toUpperCase();
+    fireEvent.change(within(dialog).getByLabelText("设备 ID 后 4 位"),{target:{value:suffix}});
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(deviceControl.submit).toHaveBeenCalledWith("customer-a","SERIAL-A","config.push",{revision_id:5},
+      expect.any(String),undefined,false,{l1Confirm:suffix});
+  });
+
+  it("requires fresh acknowledgement and the device suffix for each L1 confirmation", async () => {
+    const changed = patchBaseYaml(beta45, ["mqtt_sub", "keepalive_sec"], 47);
+    const report = inspectBaseYaml(beta45, changed, {}, {});
+    const close = vi.fn();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const push = vi.fn().mockResolvedValue(undefined);
+    const draft = { title: "保存高危配置草稿？", report, suffix: "47e2", submit: save };
+    const view = render(<ConfigRiskDialog job={draft} close={close} current />);
+
+    const first = within(await screen.findByRole("dialog", { name: draft.title }));
+    fireEvent.click(first.getByRole("checkbox"));
+    fireEvent.change(first.getByLabelText("设备 ID 后 4 位"), { target: { value: "47E2" } });
+    fireEvent.click(first.getByRole("button", { name: "确认断联级修改" }));
+    expect(save).toHaveBeenCalledWith({ l1Confirm: "47E2" });
+
+    const next = { ...draft, title: "下发已保存草稿 #5？", submit: push };
+    view.rerender(<ConfigRiskDialog job={next} close={close} current />);
+
+    const second = within(await screen.findByRole("dialog", { name: next.title }));
+    const ack = second.getByRole("checkbox");
+    const suffix = second.getByLabelText("设备 ID 后 4 位");
+    const confirm = second.getByRole("button", { name: "确认断联级修改" });
+    expect(ack).not.toBeChecked();
+    expect(suffix).toHaveValue("");
+    expect(confirm).toBeDisabled();
+    fireEvent.change(suffix, { target: { value: "47E2" } });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(ack);
+    fireEvent.change(suffix, { target: { value: "47E" } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(suffix, { target: { value: "47E3" } });
+    fireEvent.click(confirm);
+    expect(push).not.toHaveBeenCalled();
+    fireEvent.change(suffix, { target: { value: "47E2" } });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(push).toHaveBeenCalledExactlyOnceWith({ l1Confirm: "47E2" });
+
+    const shortId = { ...next, suffix: "7e2" };
+    view.rerender(<ConfigRiskDialog job={shortId} close={close} current />);
+    fireEvent.click(second.getByRole("checkbox"));
+    fireEvent.change(second.getByLabelText("设备 ID 后 4 位"), { target: { value: "7E2" } });
+    expect(second.getByRole("button", { name: "确认断联级修改" })).toBeDisabled();
+  });
+
+  it("uses the same localized error message for device and task snapshot receipts", () => {
+    for (const [code,message] of Object.entries(configReceiptMessages)) {
+      expect(message).toMatch(/[\u4e00-\u9fa5]/);
+      expect(configReceiptError({action:"config.push",phase:"device_rejected",requestId:"a",result:{error:code}})).toEqual({code,message});
+      expect(configReceiptError({action:"task.get",phase:"completed",requestId:"b",result:{result:{task:{error:code}}}})).toEqual({code,message});
+    }
+  });
+
 });

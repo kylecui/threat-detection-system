@@ -310,7 +310,7 @@ const AlertCenter = () => {
         if (!signal.aborted) setGroupedLoading(false);
       }
     },
-    [effectiveCustomerId, initialized, startGrouped, t, tenantId],
+    [effectiveCustomerId, initialized, startGrouped, t],
   );
 
   useEffect(() => {
@@ -318,7 +318,7 @@ const AlertCenter = () => {
       void fetchGroupedAlerts();
     }
     return cancelGrouped;
-  }, [viewMode, fetchGroupedAlerts, cancelGrouped]);
+  }, [viewMode, tenantId, fetchGroupedAlerts, cancelGrouped]);
 
   const handleAlertExpand = useCallback(
     async (expanded: boolean, record: GroupedAlertResponse) => {

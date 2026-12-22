@@ -15,6 +15,8 @@ export const controlWriters: AppRole[] = [
   "CUSTOMER_ADMIN",
 ];
 
+export type ConfigRiskConfirmation = { riskAck?: true; l1Confirm?: string };
+
 export function createUuidV4(): string {
   const crypto = globalThis.crypto;
   const nativeUuid = crypto?.randomUUID?.();
@@ -203,12 +205,19 @@ export const deviceControl = {
     idempotencyKey: string,
     signal?: AbortSignal,
     background = false,
+    confirmation?: ConfigRiskConfirmation,
   ) =>
     (
       await api.post<ControlRecord>(`${path(customer, serial)}/requests`, {
         action,
         params,
         idempotencyKey,
-      }, signal || background ? { signal, background, suppressGlobalError: true } : undefined)
+      }, signal || background || confirmation ? {
+        signal, background, suppressGlobalError: true,
+        headers: {
+          ...(confirmation?.riskAck ? { "X-TDS-Config-Risk-Ack": "true" } : {}),
+          ...(confirmation?.l1Confirm ? { "X-TDS-Config-L1-Confirm": confirmation.l1Confirm } : {}),
+        },
+      } : undefined)
     ).data,
 };

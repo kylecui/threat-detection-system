@@ -34,7 +34,7 @@ public class DeviceControlController {
     private final AuthSessionService sessions;
 
     public record Operation(String action, String idempotencyKey, Map<String, Object> params) { }
-    record AuthorizedDevice(AuthUser user, String serial, SessionIdentity session) { }
+    record AuthorizedDevice(AuthUser user, String serial, SessionIdentity session, boolean superAdmin) { }
 
     @GetMapping("/readiness")
     public Mono<Map<String, Object>> readiness(@PathVariable String customerId, @PathVariable String devSerial,
@@ -85,13 +85,16 @@ public class DeviceControlController {
     @PostMapping("/requests")
     public Mono<Map<String, Object>> submit(@PathVariable String customerId, @PathVariable String devSerial,
                                            @RequestHeader(value="Authorization", required=false) String authorization,
+                                           @RequestHeader(value="X-TDS-Config-Risk-Ack", required=false) String riskAck,
+                                           @RequestHeader(value="X-TDS-Config-L1-Confirm", required=false) String l1Confirm,
                                            @RequestBody Operation operation) {
         Map<String, Object> params = operation.params() == null ? Map.of() : operation.params();
         String invalid = ControlActions.validationError(operation.action(), params);
         if (invalid != null) return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid));
         return authorize(authorization, customerId, devSerial, operation.action())
                 .flatMap(device -> control.submit(customerId, device.serial(), device.user().getId(),
-                        operation.action(), operation.idempotencyKey(), params));
+                        operation.action(), operation.idempotencyKey(), params,
+                        new BaseYamlGuard.Confirmation(device.superAdmin(), "true".equals(riskAck), l1Confirm)));
     }
 
     Mono<AuthorizedDevice> authorize(String authorization, String customerId, String serial, String action) {
@@ -131,7 +134,7 @@ public class DeviceControlController {
                                         .onErrorMap(org.springframework.dao.IncorrectResultSizeDataAccessException.class,
                                                 error -> new ResponseStatusException(HttpStatus.FORBIDDEN))
                                         .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN)))
-                                        .map(boundSerial -> new AuthorizedDevice(user, boundSerial, identity));
+                                        .map(boundSerial -> new AuthorizedDevice(user, boundSerial, identity, root));
                             }));
         } catch (Exception error) { return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED)); }
     }

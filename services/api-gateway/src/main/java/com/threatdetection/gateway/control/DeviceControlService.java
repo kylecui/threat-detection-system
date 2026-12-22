@@ -1,6 +1,8 @@
 package com.threatdetection.gateway.control;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import io.r2dbc.postgresql.codec.Json;
 import org.springframework.dao.DataAccessException;
 import jakarta.annotation.PostConstruct;
@@ -153,7 +155,8 @@ public class DeviceControlService implements DeviceControlPort {
     }
 
     public Mono<Map<String, Object>> submit(String customer, String serial, long actor, String action,
-                                            String idempotencyKey, Map<String, Object> params) {
+                                            String idempotencyKey, Map<String, Object> params,
+                                            BaseYamlGuard.Confirmation confirmation) {
         String invalid = ControlActions.validationError(action, params);
         if (invalid != null) return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid));
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 128)
@@ -165,7 +168,8 @@ public class DeviceControlService implements DeviceControlPort {
                             .writeValueAsBytes(Map.of("customer", customer, "serial", serial, "action", action, "params", params))));
             String id = UUID.randomUUID().toString();
             // Unique actor/key reservation occurs before publish; duplicate HTTP clicks cannot create two MQTT actions.
-            return db.sql("INSERT INTO mqtt_control_requests(request_id,idempotency_key,customer_id,dev_serial,actor_id,action,fingerprint,phase) " +
+            return guardConfiguration(customer, serial, action, params, confirmation)
+                    .then(Mono.defer(() -> db.sql("INSERT INTO mqtt_control_requests(request_id,idempotency_key,customer_id,dev_serial,actor_id,action,fingerprint,phase) " +
                             "VALUES(:id,:key,:customer,:serial,:actor,:action,:fingerprint,'queued') ON CONFLICT(actor_id,idempotency_key) DO NOTHING")
                     .bind("id", id).bind("key", idempotencyKey).bind("customer", customer).bind("serial", serial)
                     .bind("actor", actor).bind("action", action).bind("fingerprint", fingerprint).fetch().rowsUpdated()
@@ -177,9 +181,89 @@ public class DeviceControlService implements DeviceControlPort {
                                         .thenReturn(Map.<String, Object>of("requestId", id, "phase", "broker_acked", "action", action))
                                         .onErrorResume(error -> db.sql("UPDATE mqtt_control_requests SET phase='publish_unknown',updated_at=NOW() WHERE request_id=:id AND phase='queued'")
                                                 .bind("id", id).fetch().rowsUpdated().thenReturn(Map.<String, Object>of("requestId", id, "phase", "publish_unknown", "action", action)));
-                            })).onErrorMap(DataAccessException.class, ignored -> new ResponseStatusException(
+                            })))).onErrorMap(DataAccessException.class, ignored -> new ResponseStatusException(
                                     HttpStatus.SERVICE_UNAVAILABLE, "control_database_unavailable"));
         } catch (Exception error) { return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid control payload")); }
+    }
+
+    // The signed journal is the source of observed state and of revision bodies. No caller-supplied
+    // baseline, license, document for config.push, or confirmation is inserted into the wire payload.
+    static final String CONFIG_CONTEXT_SQL = """
+            SELECT DISTINCT ON (r.action) r.action, r.result_json::text AS body
+            FROM mqtt_control_requests r
+            JOIN device_customer_mapping d ON d.customer_id=r.customer_id AND UPPER(d.dev_serial)=UPPER(r.dev_serial)
+              AND d.is_active=true AND d.unbind_time IS NULL AND r.created_at>=d.bind_time
+            WHERE r.customer_id=:customer AND UPPER(r.dev_serial)=UPPER(:serial) AND r.phase='completed'
+              AND r.action IN ('config.read','channel.diagnostics','device.status','config.draft','config.restore','config.history')
+            ORDER BY r.action,r.created_at DESC,r.request_id DESC
+            """;
+
+    private Mono<Void> guardConfiguration(String customer, String serial, String action, Map<String, Object> params,
+                                          BaseYamlGuard.Confirmation confirmation) {
+        boolean taskRetry = "task.retry".equals(action);
+        if (!taskRetry && !BaseYamlGuard.CONFIG_ACTIONS.contains(action)) return Mono.empty();
+        if (params.keySet().stream().map(key -> key.toLowerCase(Locale.ROOT))
+                .anyMatch(key -> Set.of("x-tds-config-risk-ack","x-tds-config-l1-confirm","riskack","l1confirm").contains(key)))
+            return Mono.error(BaseYamlGuard.bad("configuration_confirmation_headers_required", ""));
+        if (taskRetry) {
+            if (!(params.get("task_id") instanceof String task) || task.isBlank())
+                return Mono.error(BaseYamlGuard.bad("task_id_required", ""));
+            return db.sql("""
+                    SELECT r.action,r.result_json #>> '{result,revision_id}' AS revision
+                    FROM mqtt_control_requests r JOIN device_customer_mapping d ON d.customer_id=r.customer_id
+                      AND UPPER(d.dev_serial)=UPPER(r.dev_serial) AND d.is_active=true AND d.unbind_time IS NULL
+                      AND r.created_at>=d.bind_time
+                    WHERE r.customer_id=:customer AND UPPER(r.dev_serial)=UPPER(:serial)
+                      AND r.result_json->>'task_id'=:task AND r.action IN ('config.push','task.retry','lock.set','lock.clear')
+                    ORDER BY r.created_at DESC LIMIT 1
+                    """).bind("customer", customer).bind("serial", serial).bind("task", task).fetch().one()
+                    .switchIfEmpty(Mono.error(BaseYamlGuard.bad("task_read_required", "")))
+                    .flatMap(row -> {
+                        if (Set.of("lock.set","lock.clear").contains(row.get("action"))) return Mono.empty();
+                        try {
+                            return guardConfiguration(customer, serial, "config.push",
+                                    Map.of("revision_id", Long.parseLong(Objects.toString(row.get("revision"), ""))), confirmation);
+                        } catch (NumberFormatException e) {
+                            return Mono.error(BaseYamlGuard.bad("config_revision_read_required", ""));
+                        }
+                    });
+        }
+        return db.sql(CONFIG_CONTEXT_SQL).bind("customer",customer).bind("serial",serial).fetch().all()
+                .collectMap(row -> (String) row.get("action"), row -> readConfigResult((String) row.get("body")))
+                .flatMap(context -> Mono.<Void>fromRunnable(() -> {
+                    JsonNode config = context.getOrDefault("config.read", MissingNode.getInstance());
+                    JsonNode diagnostics = context.getOrDefault("channel.diagnostics", MissingNode.getInstance());
+                    JsonNode device = context.getOrDefault("device.status", MissingNode.getInstance());
+                    String text;
+                    if ("config.push".equals(action) || "config.restore".equals(action)) {
+                        Object id = params.get("revision_id");
+                        if (!(id instanceof Integer || id instanceof Long) || ((Number) id).longValue() <= 0)
+                            throw BaseYamlGuard.bad("config_revision_read_required", "");
+                        text = revisionText(context, config, ((Number) id).longValue());
+                    } else {
+                        text = params.get("yaml_text") instanceof String yaml ? yaml : null;
+                    }
+                    BaseYamlGuard.validate(text,config,diagnostics,device,serial,confirmation,action);
+                }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
+    }
+
+    private JsonNode readConfigResult(String body) {
+        try { return json.readTree(body).path("result"); }
+        catch (Exception ignored) { throw BaseYamlGuard.bad("config_read_required", ""); }
+    }
+
+    private static String revisionText(Map<String, JsonNode> context, JsonNode config, long id) {
+        var documents = new ArrayList<JsonNode>();
+        for (String key : List.of("draft","desired","applied","historical_applied")) documents.add(config.path(key));
+        for (String key : List.of("config.draft","config.restore")) {
+            if (context.containsKey(key)) documents.add(context.get(key));
+        }
+        context.getOrDefault("config.history", MissingNode.getInstance()).path("items").forEach(documents::add);
+        for (JsonNode document : documents) {
+            if (document.path("id").asLong(-1)==id && document.path("yaml_text").isTextual())
+                return document.path("yaml_text").textValue();
+        }
+        throw BaseYamlGuard.bad("config_revision_read_required", "");
     }
 
     private Mono<Void> publish(String id, String key, String customer, String serial, String actor, String action, Map<String, Object> params) {

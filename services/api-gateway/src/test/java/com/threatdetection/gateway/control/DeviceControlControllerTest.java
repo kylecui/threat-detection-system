@@ -79,12 +79,12 @@ class DeviceControlControllerTest {
 
     @Test void genericCommandsCannotApproveContainmentAndReviewRequiresBooleanTrue() {
         for (var params : List.<Map<String, Object>>of(Map.of(), Map.of("human_confirmed", false), Map.of("human_confirmed", "true"))) {
-            denied(controller.submit("customer-a", "SERIAL-A", "Bearer token",
+            denied(controller.submit("customer-a", "SERIAL-A", "Bearer token", null, null,
                     new DeviceControlController.Operation("channel.reconcile.review", "key", params)), HttpStatus.BAD_REQUEST);
         }
-        denied(controller.submit("customer-a", "SERIAL-A", "Bearer token",
+        denied(controller.submit("customer-a", "SERIAL-A", "Bearer token", null, null,
                 new DeviceControlController.Operation("cmd.send", "key", Map.of("cmd", " Containment_Approve "))), HttpStatus.BAD_REQUEST);
-        denied(controller.submit("customer-a", "SERIAL-A", "Bearer token",
+        denied(controller.submit("customer-a", "SERIAL-A", "Bearer token", null, null,
                 new DeviceControlController.Operation("cmd.send", "key",
                         Map.of("payload", Map.of("cmd", "containment_approve")))), HttpStatus.BAD_REQUEST);
     }
@@ -93,7 +93,7 @@ class DeviceControlControllerTest {
         for (var params : List.<Map<String, Object>>of(
                 Map.of("cmd", " CONTAINMENT_CANDIDATES ", "params", Map.of()),
                 Map.of("cmd", "diag", "params", Map.of("cmd", "containment_candidates")))) {
-            StepVerifier.create(controller.submit("customer-a", "SERIAL-A", "Bearer token",
+            StepVerifier.create(controller.submit("customer-a", "SERIAL-A", "Bearer token", null, null,
                             new DeviceControlController.Operation("cmd.send", "key", params)))
                     .expectErrorMatches(error -> error instanceof ResponseStatusException response
                             && response.getStatusCode() == HttpStatus.BAD_REQUEST
@@ -119,11 +119,13 @@ class DeviceControlControllerTest {
             case "cmd.send" -> Map.of("cmd", "diag", "params", Map.of("detail", true));
             default -> Map.of();
         };
-        when(control.submit("customer-a", "Serial-A", 18, action, "key", params)).thenReturn(Mono.just(Map.of("action", action)));
-        StepVerifier.create(controller.submit("customer-a", "serial-a", "Bearer token",
+        when(control.submit("customer-a", "Serial-A", 18, action, "key", params,
+                new BaseYamlGuard.Confirmation(role.equals("SUPER_ADMIN"), false, null))).thenReturn(Mono.just(Map.of("action", action)));
+        StepVerifier.create(controller.submit("customer-a", "serial-a", "Bearer token", null, null,
                         new DeviceControlController.Operation(action, "key", params)))
                 .expectNext(Map.of("action", action)).verifyComplete();
-        verify(control).submit("customer-a", "Serial-A", 18, action, "key", params);
+        verify(control).submit("customer-a", "Serial-A", 18, action, "key", params,
+                new BaseYamlGuard.Confirmation(role.equals("SUPER_ADMIN"), false, null));
     }
 
     @Test void bindingRequiredEvenForRootAndCaseInsensitive() {
