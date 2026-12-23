@@ -24,7 +24,14 @@ RUN --mount=type=cache,target=/root/.m2/repository \
 COPY services/api-gateway/src ./services/api-gateway/src
 COPY frontend/src/services/baseYamlSchema.json ./frontend/src/services/baseYamlSchema.json
 RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn package -f services/api-gateway/pom.xml -Dmaven.test.skip=true -B -q
+    mvn -f services/api-gateway/pom.xml clean package -Dmaven.test.skip=true -B -q && \
+    jar tf services/api-gateway/target/api-gateway-*.jar > /tmp/api-gateway-jar-entries.txt && \
+    for resource in application.yml application-docker.yml baseYamlSchema.json; do \
+      if ! grep -Fxq "BOOT-INF/classes/$resource" /tmp/api-gateway-jar-entries.txt; then \
+        echo "Missing gateway jar resource: $resource" >&2; \
+        exit 1; \
+      fi; \
+    done
 
 ############################
 # Runtime stage
