@@ -9,10 +9,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DeviceControlPanel from "../DeviceControlPanel";
 import { ConfigRiskDialog } from "../GuardedBaseYamlEditor";
+import { baseYamlFieldLabel } from "../baseYamlFieldLabels";
 import beta45 from "../../../e2e/fixtures/base-beta45.yaml?raw";
 import { inspectBaseYaml, patchBaseYaml } from "@/services/baseYaml";
+import baseYamlSchema from "@/services/baseYamlSchema.json";
 import { configReceiptError, configReceiptMessages } from "@/services/controlResults";
-import DateTimeText from "../DateTimeText";
 import { TimezoneProvider } from "@/contexts/TimezoneProvider";
 import { setTimezonePreference, TIMEZONE_STORAGE_KEY } from "@/utils/timezone";
 import {
@@ -620,14 +621,27 @@ describe("device control execution feedback", () => {
           },
         },
       },
+      {
+        requestId: "status-1",
+        action: "device.status",
+        phase: "completed",
+        result: { result: {
+          online: true, deviceId: "sensor-abcd", lastSeen: "2026-12-21T07:00:00Z", configVersion: 6,
+        } },
+      },
     ]);
     localStorage.setItem(TIMEZONE_STORAGE_KEY, "UTC");
     render(<TimezoneProvider>
-      <DateTimeText value="2026-12-21T07:00:00Z" />
       <DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />
     </TimezoneProvider>);
     const editor = await prefixInput();
     await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
+    for (const label of ["控制面在线", "设备标识", "控制面最后通信", "配置版本"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    expect(screen.getByText("在线")).toBeInTheDocument();
+    expect(screen.getByText("sensor-abcd")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-21 07:00:00")).toHaveAttribute("datetime", "2026-12-21T07:00:00.000Z");
     fireEvent.change(editor, { target: { value: "aa:bb:ee" } });
     act(() => { setTimezonePreference("Asia/Shanghai"); });
     expect(screen.getByText("2026-12-21 15:00:00")).toBeInTheDocument();
@@ -645,6 +659,86 @@ describe("device control execution feedback", () => {
     expect(screen.getByText("保存草稿").closest("button")).toBeDisabled();
     expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
   });
+
+  it("opens on the device report and only checks the stale draft after switching to it", async () => {
+    const state = configState("config.read", 5, baseToken, beta45);
+    const staleDraft = patchBaseYaml(beta45, ["threats", "steering", "disposals"], []);
+    state.result!.result!.observed.id = 6;
+    state.result!.result!.applied = { id: 4, yamlText: staleDraft };
+    state.result!.result!.draft = { id: 5, yamlText: staleDraft };
+    vi.mocked(deviceControl.history).mockResolvedValue([state, capabilities("config.draft", "config.push")]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+
+    expect(await screen.findByText("存在已保存草稿 #5，可点击「编辑草稿」查看")).toBeInTheDocument();
+    expect(screen.queryByText("配置预检未通过")).not.toBeInTheDocument();
+    expect(screen.getByText("保存草稿").closest("button")).toBeEnabled();
+    expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
+
+    fireEvent.click(screen.getByText("编辑草稿", { selector: "button span" }));
+    expect(await screen.findByText("配置预检未通过")).toBeInTheDocument();
+    expect(screen.getByText(/^threats\.steering\.disposals ·/)).toBeInTheDocument();
+    expect(screen.getByText(/草稿版本：5/)).toBeInTheDocument();
+    expect(screen.getByText("保存草稿").closest("button")).toBeDisabled();
+
+    fireEvent.click(screen.getByText("设备报告", { selector: "button span" }));
+    expect(screen.queryByText("配置预检未通过")).not.toBeInTheDocument();
+    expect(screen.getByText("保存草稿").closest("button")).toBeEnabled();
+  });
+
+  it("only warns for the latest terminal result for each action", async () => {
+    const configRead = configState();
+    const diagnostics: ControlRecord = {
+      requestId: "diagnostics", action: "channel.diagnostics", phase: "completed", result: { result: {} },
+    };
+    const status: ControlRecord = {
+      requestId: "status", action: "device.status", phase: "completed", result: { result: { online: true } },
+    };
+    const marker: ControlRecord = {
+      requestId: "old-read", action: "config.read", phase: "completed", resultDecodeError: "result_decode_error",
+    };
+    const brokenDiagnostics = { ...diagnostics, requestId: "old-diagnostics", result: {} };
+    const brokenStatus = { ...status, requestId: "old-status", result: {} };
+    const pendingStatus = { ...status, requestId: "pending-status", phase: "accepted", result: undefined };
+    const healthyHistory = [pendingStatus, status, diagnostics, configRead, brokenStatus, brokenDiagnostics, marker];
+    vi.mocked(deviceControl.history).mockResolvedValue(healthyHistory);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    await screen.findByText("控制面在线");
+    const warning = "结果读取异常，可查询原任务。编辑内容已保留。";
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+
+    vi.mocked(deviceControl.history).mockResolvedValue([pendingStatus, brokenStatus, status, diagnostics, configRead]);
+    fireEvent.click(screen.getByText("刷新结果"));
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+  });
+
+  it("groups five dynamic fields under each interface and VLAN with Chinese labels", async () => {
+    vi.mocked(deviceControl.history).mockResolvedValue([configState("config.read", 6, baseToken, beta45)]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    await screen.findByText("按物理网口与 VLAN 动态哨兵");
+
+    const first = screen.getByLabelText("enp2s0 · monitor · 192.168.2.0/24");
+    const second = screen.getByLabelText("enp3s0 · monitor");
+    const vlan = within(second).getByLabelText("VLAN 3 · VLAN · 192.168.120.0/24");
+    expect(within(second).getByLabelText("VLAN 4 · VLAN4 · dhcp")).toBeInTheDocument();
+    for (const [section, path] of [
+      [first, "system.interfaces.0.dynamic"],
+      [second, "system.interfaces.1.dynamic"],
+      [vlan, "system.interfaces.1.vlans.0"],
+    ] as const) {
+      for (const [field, label] of [
+        ["auto_discover", "自动发现"], ["max_entries", "哨兵上限"], ["ttl_hours", "有效时长（小时）"],
+        ["max_ratio", "子网占比（%）"], ["warmup_mode", "预热模式"],
+      ]) {
+        const input = within(section).getByLabelText(`${path}.${field}`, { exact: true, selector: "button,input" });
+        expect(input.closest("label")).toHaveAttribute("title", `${path}.${field}`);
+        expect(input.closest("label")).toHaveTextContent(label);
+      }
+    }
+    expect(baseYamlSchema.fields
+      .filter(({ path }) => !/\p{Script=Han}/u.test(baseYamlFieldLabel(path) ?? ""))
+      .map(({ path }) => path)).toEqual([]);
+  });
+
   it("does not consume a broken result and accepts its repaired same request ID", async () => {
     vi.mocked(deviceControl.history).mockResolvedValue([
       {
@@ -841,6 +935,7 @@ describe("device control execution feedback", () => {
     read.result!.result!.draft={id:5,yamlText:unsafe};
     vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.draft"),read]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
+    fireEvent.click(await confirmButton("编辑草稿"));
     const save=await confirmButton("保存草稿");
     await waitFor(()=>expect(save).toBeEnabled());
     fireEvent.click(save);
@@ -858,6 +953,7 @@ describe("device control execution feedback", () => {
     read.result!.result!.draft={id:5,yamlText:changed};
     vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.push"),read]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
+    fireEvent.click(await confirmButton("编辑草稿"));
     const button=await confirmButton("下发草稿");
     await waitFor(()=>expect(button).toBeEnabled());
     fireEvent.click(button);

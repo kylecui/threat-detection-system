@@ -68,7 +68,7 @@ describe("beta.45 guarded YAML", () => {
     const old=fixture+"\nvlans: []\n";
     expect(inspectBaseYaml(old,cleanRetiredFields(old),{},{})).toMatchObject({errors:[]});
     expect(cleanRetiredFields(old)).toBe(fixture+"\n");
-    const auth = fixture.replace("api:\n","api:\n  auth_tokens: { operator: synthetic-api-token }\n");
+    const auth = fixture.replace(/^api:(\r?\n)/m, "api:$1  auth_tokens: { operator: synthetic-api-token }$1");
     const edited = patchBaseYaml(auth,["api","listen"],"127.0.0.1:8443");
     expect(edited).toContain("auth_tokens: { operator: synthetic-api-token }");
     expect(maskBaseYaml(edited)).not.toContain("synthetic-api-token");

@@ -15,6 +15,7 @@ import {
   Typography,
 } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
+import DateTimeText from "./DateTimeText";
 import {
   controlWriters,
   createUuidV4,
@@ -66,15 +67,12 @@ const phaseLabels: Record<string, string> = {
   control_reconciliation_required: "需人工对账",
   rolled_back: "已回滚",
 };
-const requiredResult = new Set([
-  "capabilities",
-  "config.draft",
-  "config.restore",
-  "config.history",
-  "policy.list",
-  "violation.list",
-  "channel.diagnostics",
-]);
+const statusLabels: Record<string, string> = {
+  online: "控制面在线",
+  deviceId: "设备标识",
+  lastSeen: "控制面最后通信",
+  configVersion: "配置版本",
+};
 const activeTaskPhases = new Set([
   "accepted",
   "broker_acked",
@@ -174,26 +172,20 @@ export default function DeviceControlPanel({
         setEnabled(status.enabled);
         setRecords(history);
         setStale(false);
-        let decodeFailed = history.some(
-          (row) =>
-            !!row.resultDecodeError ||
-            (row.action === "candidates.pull" &&
-              row.phase === "device_applied" &&
-              !controlResult(row)),
-        );
+        // History is newest first. In-flight requests do not supersede a terminal result.
+        const terminalActions = new Set<string>();
+        const decodeFailed = history.some((row) => {
+          if (pending.has(row.phase) || terminalActions.has(row.action)) return false;
+          terminalActions.add(row.action);
+          return !!row.resultDecodeError ||
+            (["completed", "device_applied"].includes(row.phase) && !controlResult(row));
+        });
         for (const row of [...history].reverse()) {
           const versionKey = `${row.requestId}:${row.resultVersion ?? row.result?.resultVersion ?? 0}`;
           if (applied.current.has(versionKey) || row.phase !== "completed")
             continue;
           const result = controlResult(row);
-          if (!result) {
-            if (
-              isConfigStateAction(row.action) ||
-              requiredResult.has(row.action)
-            )
-              decodeFailed = true;
-            continue;
-          }
+          if (!result) continue;
           const snapshot = snapshots.current.get(row.requestId);
           if (
             ["config.draft", "config.restore"].includes(row.action) &&
@@ -210,9 +202,10 @@ export default function DeviceControlPanel({
                 etag: Number(result.etag),
                 token: result.baseToken,
               });
-              const doc = result.draft || result.observed || result.applied;
+              const live = result.observed || result.applied;
+              const doc = live || result.draft;
               setYaml(doc?.yamlText || "");
-              setRevision(result.draft?.id);
+              setRevision(live ? undefined : result.draft?.id);
             }
           }
           if (
@@ -501,17 +494,19 @@ export default function DeviceControlPanel({
   const diagnostics = latest("channel.diagnostics");
   const diagnosticsKey = JSON.stringify(diagnostics ?? {});
   const observed = config.observed?.yamlText ?? "";
-  const pro = isProLicense(latest("device.status"), config, diagnostics);
-  const report = useMemo(() => inspectBaseYaml(observed, yaml, config, diagnostics ?? {}),
-    [observed, yaml, config, diagnostics]);
+  const comparisonBase = config.observed?.yamlText ?? config.applied?.yamlText ?? "";
+  const deviceStatus = latest("device.status");
+  const pro = isProLicense(deviceStatus, config, diagnostics);
+  const report = useMemo(() => inspectBaseYaml(comparisonBase, yaml, config, diagnostics ?? {}),
+    [comparisonBase, yaml, config, diagnostics]);
   const invalid = report.errors.length > 0 || report.l1 && !isSuperAdmin;
   const selectBaseline = (document: ConfigDocument, draft = false) => {
-    replaceText(document.yamlText, !draft);
+    replaceText(document.yamlText, !draft && document !== (config.observed || config.applied));
     setEditBase({ etag: Number(config.etag), token: config.baseToken });
     setRevision(draft ? document.id : undefined);
   };
   const guardRun = (action: string, params: Record<string, unknown>, candidate: string, title: string, confirm = false) => {
-    const analysis = candidate === yaml ? report : inspectBaseYaml(observed, candidate, config, diagnostics ?? {});
+    const analysis = candidate === yaml ? report : inspectBaseYaml(comparisonBase, candidate, config, diagnostics ?? {});
     if (analysis.errors.length || analysis.l1 && !isSuperAdmin || pro &&
         (["config.push","task.retry"].includes(action) || analysis.changes.some(change => change.path.startsWith("threats.steering")))) {
       setOperationError(true);
@@ -622,15 +617,18 @@ export default function DeviceControlPanel({
           读取锁状态
         </Button>
       </Space>
-      {latest("device.status") && (
+      {deviceStatus && (
         <Descriptions
           size="small"
           column={2}
-          items={Object.entries(latest("device.status")!).map(
+          items={Object.entries(deviceStatus).map(
             ([key, value]) => ({
               key,
-              label: key,
-              children: String(value ?? "—"),
+              label: statusLabels[key] ?? key,
+              children: key === "lastSeen" ? <DateTimeText value={value} /> :
+                key === "online" && typeof value === "boolean" ?
+                  <Tag color={value ? "green" : "default"}>{value ? "在线" : "离线"}</Tag> :
+                  String(value ?? "—"),
             }),
           )}
         />
@@ -656,6 +654,11 @@ export default function DeviceControlPanel({
           </Button>
         ))}
       </Space>
+      {config.draft && revision == null && (
+        <Typography.Text type="secondary">
+          存在已保存草稿 #{config.draft.id}，可点击「编辑草稿」查看
+        </Typography.Text>
+      )}
       <GuardedBaseYamlEditor key={"yaml-editor:"+scopeKey} text={yaml} report={report} readonly={!configWriter}
         superAdmin={isSuperAdmin} pro={pro} onEdit={replaceText} disabled={!observed || stale || !ready} />
       <PermissionGate

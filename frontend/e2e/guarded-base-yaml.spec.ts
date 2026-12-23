@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { patchBaseYaml } from "../src/services/baseYaml";
 import { setAuthState } from "./helpers/auth";
 import { gotoReady } from "./helpers/ready";
 
@@ -11,9 +12,15 @@ const capabilities = {
   result: { result: { actions: ["config.read", "config.validate", "config.draft", "config.push"] } },
 };
 type Submitted = { action: string; params: Record<string, unknown>; headers: Record<string, string> };
-async function openEditor(page: Page, role: "SUPER_ADMIN" | "CUSTOMER_ADMIN") {
+async function openEditor(page: Page, role: "SUPER_ADMIN" | "CUSTOMER_ADMIN", withStaleDraft = false) {
   await setAuthState(page, role, { customerId: "e2e-customer" }, "zh-CN");
   const baseline = await readFile(resolve(__dirname, "fixtures/base-beta45.yaml"), "utf8");
+  const draft = withStaleDraft ? {
+    id: 5, yamlText: patchBaseYaml(baseline, ["threats", "steering", "disposals"], []),
+  } : undefined;
+  const diagnostics = {
+    requestId: "diagnostics", action: "channel.diagnostics", phase: "completed", result: { result: {} },
+  };
   const requests: Submitted[] = [];
   await page.route("**/api/v1/device-control/**", async route => {
     const request=route.request();
@@ -28,13 +35,18 @@ async function openEditor(page: Page, role: "SUPER_ADMIN" | "CUSTOMER_ADMIN") {
       return route.fulfill({json:{requestId:"draft-"+rev,action:body.action,phase:"broker_acked"}});
     }
     const state = {requestId:"observed",action:"config.read",phase:"completed",result:{result:{
-      observed:{id:3,yamlText:baseline},etag:"5",baseToken,
+      observed:{id:6,yamlText:baseline},draft,etag:"5",baseToken,
     }}};
     const completed = requests.flatMap((operation,index)=>operation.action==="config.draft"? [{
       requestId:"draft-"+(index+6),action:"config.draft",phase:"completed",
       result:{result:{id:index+6,baseToken,yamlText:operation.params.yaml_text}},
     }]:[]);
-    return route.fulfill({json:[...completed.reverse(),state,capabilities]});
+    const history = withStaleDraft ? [
+      diagnostics, state, capabilities,
+      { requestId: "old-read", action: "config.read", phase: "completed", result_decode_error: "result_decode_error" },
+      { requestId: "old-diagnostics", action: "channel.diagnostics", phase: "completed", result: {} },
+    ] : [state, capabilities];
+    return route.fulfill({json:[...completed.reverse(),...history]});
   });
   await gotoReady(page,"/operate/device-control");
   const device=page.getByRole("row").filter({hasText:serial});
@@ -43,6 +55,77 @@ async function openEditor(page: Page, role: "SUPER_ADMIN" | "CUSTOMER_ADMIN") {
   await expect(drawer.getByRole("tab",{name:"哨兵与防护名单"})).toBeVisible();
   return {drawer,requests,baseline};
 }
+
+test("opens on the live report and keeps an older draft available without historical result warnings", async ({ page }) => {
+  const { drawer } = await openEditor(page, "CUSTOMER_ADMIN", true);
+  const preflight = drawer.getByText("配置预检未通过");
+  const warning = drawer.getByText("结果读取异常，可查询原任务。编辑内容已保留。");
+  await expect(drawer.getByText("存在已保存草稿 #5，可点击「编辑草稿」查看")).toBeVisible();
+  await expect(preflight).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: "保存草稿", exact: true })).toBeEnabled();
+  await expect(drawer.getByRole("button", { name: "下发草稿", exact: true })).toBeDisabled();
+
+  await drawer.getByRole("button", { name: "编辑草稿", exact: true }).click();
+  await expect(drawer.getByText(/草稿版本：5/)).toBeVisible();
+  await expect(preflight).toBeVisible();
+  await expect(drawer.getByText(/^threats\.steering\.disposals ·/)).toBeVisible();
+  await drawer.getByRole("button", { name: "设备报告", exact: true }).click();
+  await expect(preflight).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
+});
+
+test("organizes all six tabs and scopes dynamic fields to their physical interface and VLAN", async ({ page }) => {
+  const { drawer } = await openEditor(page, "CUSTOMER_ADMIN");
+  const first = drawer.getByRole("region", { name: "enp2s0 · monitor · 192.168.2.0/24", exact: true });
+  const second = drawer.getByRole("region", { name: "enp3s0 · monitor", exact: true });
+  const vlan3 = second.getByRole("region", { name: "VLAN 3 · VLAN · 192.168.120.0/24", exact: true });
+  const vlan4 = second.getByRole("region", { name: "VLAN 4 · VLAN4 · dhcp", exact: true });
+  await expect(first.getByRole("heading")).toHaveText("enp2s0 · monitor · 192.168.2.0/24");
+  await expect(vlan3.getByRole("heading")).toHaveText("VLAN 3 · VLAN · 192.168.120.0/24");
+  await expect(vlan4.getByRole("heading")).toHaveText("VLAN 4 · VLAN4 · dhcp");
+  await expect(first.getByRole("region")).toHaveCount(0);
+  await expect(first.getByRole("switch", { name: "system.interfaces.0.dynamic.auto_discover" })).toBeChecked();
+  await expect(vlan4.getByRole("switch", { name: "system.interfaces.1.vlans.1.auto_discover" })).not.toBeChecked();
+  const vlanMax = "system.interfaces.1.vlans.0.max_entries";
+  await expect(vlan3.locator(`label[title="${vlanMax}"]`)).toHaveText("哨兵上限");
+  await vlan3.getByLabel(vlanMax, { exact: true }).fill("1234");
+  await expect(vlan3.getByLabel(vlanMax, { exact: true })).toHaveValue("1234");
+  await expect(vlan4.getByLabel("system.interfaces.1.vlans.1.max_entries")).toHaveValue("16384");
+
+  const sections = [
+    ["哨兵与防护名单", "全局动态哨兵", "按物理网口与 VLAN 动态哨兵", "静态哨兵", "防护名单", "伪 MAC 地址池"],
+    ["蜜罐与定向引导", "引导全局参数", "蜜罐后端（内置只读 + 外置可编辑）", "定向引导规则"],
+    ["主动防御与策略", "隔离总控与审计", "自动阻断", "旁路与子网隔离", "自动策略 (policy_auto)", "手工策略 (policies)", "阻断与 ARP 主动防御"],
+    ["日志、采集与存储", "系统与运行日志", "Syslog 外发", "MQTT 数据外发", "HTTPS 与平台上传", "采集与去重", "归档与日志接入"],
+    ["发现与网络作用域", "设备发现", "网络作用域与异常检测"],
+    ["eBPF 模块与系统基线", "ARP 蜜罐", "ICMP 蜜罐", "背景流量处理", "观测处理", "取证捕获", "连接跟踪 (conntrack)", "PCAP 抓包"],
+  ];
+  for (const [tab, ...titles] of sections) {
+    await drawer.getByRole("tab", { name: tab, exact: true }).click();
+    const panel = drawer.getByRole("tabpanel", { name: tab });
+    for (const title of titles) await expect(panel.getByRole("heading", { name: title })).toBeVisible();
+    const labels = await panel.locator(".tds-base-yaml__field > span:first-child").allTextContents();
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels.filter(label => !/\p{Script=Han}/u.test(label))).toEqual([]);
+  }
+  await drawer.getByText("L1 系统 / 网口 / 通道高危区").click();
+  for (const title of ["系统与模式", "物理网口与 VLAN 网络配置", "MQTT 通道调优",
+    "服务载体 (svc_carrier)", "管理面与 API", "eBPF 模块开关"]) {
+    await expect(drawer.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  }
+
+  await drawer.getByRole("tab", { name: "哨兵与防护名单" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const grid = first.locator(".tds-base-yaml__grid");
+  await expect(grid).toHaveCSS("grid-template-columns", /^\d+(\.\d+)?px$/);
+  const bounds = await first.evaluate(card => ({
+    right: card.getBoundingClientRect().right,
+    overflow: card.scrollWidth - card.clientWidth,
+  }));
+  expect(bounds.right).toBeLessThanOrEqual(390);
+  expect(bounds.overflow).toBeLessThanOrEqual(1);
+});
 
 test("beta.45 structured editor preserves credentials, previews masking, blocks invalid values and confirms L2", async ({page}) => {
   const {drawer,requests}=await openEditor(page,"CUSTOMER_ADMIN");
