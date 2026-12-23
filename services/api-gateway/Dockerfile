@@ -23,9 +23,10 @@ RUN --mount=type=cache,target=/root/.m2/repository \
 # Copy source and build this module only (direct POM, no reactor)
 COPY services/api-gateway/src ./services/api-gateway/src
 COPY frontend/src/services/baseYamlSchema.json ./frontend/src/services/baseYamlSchema.json
-COPY frontend/src/services/baseYamlSchema.json ./services/api-gateway/src/main/resources/baseYamlSchema.json
 RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn -f services/api-gateway/pom.xml clean package -Dmaven.test.skip=true -B -q && \
+    mvn -f services/api-gateway/pom.xml clean compile -Dmaven.test.skip=true -B -q && \
+    cp frontend/src/services/baseYamlSchema.json services/api-gateway/target/classes/baseYamlSchema.json && \
+    mvn -f services/api-gateway/pom.xml jar:jar spring-boot:repackage -Dmaven.test.skip=true -B -q && \
     jar tf services/api-gateway/target/api-gateway-*.jar > /tmp/api-gateway-jar-entries.txt && \
     for resource in application.yml application-docker.yml baseYamlSchema.json; do \
       if ! grep -Fxq "BOOT-INF/classes/$resource" /tmp/api-gateway-jar-entries.txt; then \
