@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.m2/repository \
 
 # Copy source and build this module only (direct POM, no reactor)
 COPY services/api-gateway/src ./services/api-gateway/src
-COPY frontend/src/services/baseYamlSchema.json ./frontend/src/services/baseYamlSchema.json
+COPY frontend/src/services/baseYamlSchema.json ./services/api-gateway/src/main/resources/baseYamlSchema.json
 RUN --mount=type=cache,target=/root/.m2/repository \
     mvn -f services/api-gateway/pom.xml clean package -Dmaven.test.skip=true -B -q && \
     jar tf services/api-gateway/target/api-gateway-*.jar > /tmp/api-gateway-jar-entries.txt && \
