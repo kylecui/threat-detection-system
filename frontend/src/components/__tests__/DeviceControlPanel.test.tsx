@@ -801,25 +801,35 @@ describe("device control execution feedback", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(editor).toHaveValue("aa:bb:22");
   });
-  it.each(["CUSTOMER_USER","CUSTOMER_ADMIN","TENANT_ADMIN","SUPER_ADMIN"])("keeps YAML read-only and gates L1 for %s", async role => {
-    access.role=role;
-    vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.draft"),configState("config.read",5,baseToken,beta45)]);
-    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
-    await screen.findByRole("tab",{name:"哨兵与防护名单"});
-    expect(screen.getAllByRole("tab")).toHaveLength(6);
+  it.each(["CUSTOMER_USER", "CUSTOMER_ADMIN", "TENANT_ADMIN", "SUPER_ADMIN"])("keeps YAML read-only and gates L1 for %s", async (role) => {
+    access.role = role;
+    vi.mocked(deviceControl.history).mockResolvedValue([
+      capabilities("config.draft"),
+      configState("config.read", 5, baseToken, beta45),
+    ]);
+    const { container } = render(
+      <DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />,
+    );
+    // Count rendered tab controls without asking jsdom to calculate their visibility.
+    const tabList = within(await within(container).findByRole("tablist", { hidden: true }));
+    const tabSelector = { selector: '[role="tab"]' };
+    expect(tabList.getAllByRole("tab", { hidden: true })).toHaveLength(6);
+    expect(tabList.getByText("哨兵与防护名单", tabSelector)).toBeInTheDocument();
     expect(screen.queryByLabelText("完整YAML配置")).toBeNull();
-    fireEvent.click(screen.getByRole("tab",{name:"eBPF 模块与系统基线"}));
+    fireEvent.click(tabList.getByText("eBPF 模块与系统基线", tabSelector));
     fireEvent.click(screen.getByText("L1 系统 / 网口 / 通道高危区"));
-    const value=await screen.findByLabelText("mqtt_sub.keepalive_sec");
+    const value = screen.getByLabelText("mqtt_sub.keepalive_sec");
     expect(value).toBeDisabled();
-    const unlock=screen.queryByRole("switch",{name:"解锁 L1 单机高危编辑"});
-    if (role!=="SUPER_ADMIN") expect(unlock).toBeNull();
-    else {
-      fireEvent.click(unlock!);
+    const unlockLabel = "解锁 L1 单机高危编辑";
+    const switchSelector = { selector: '[role="switch"]' };
+    if (role === "SUPER_ADMIN") {
+      fireEvent.click(screen.getByLabelText(unlockLabel, switchSelector));
       expect(value).toBeEnabled();
+    } else {
+      expect(screen.queryByLabelText(unlockLabel, switchSelector)).toBeNull();
     }
     fireEvent.click(screen.getByText("只读 YAML 与变更 Diff"));
-    const preview=screen.getByLabelText("脱敏只读 YAML");
+    const preview = screen.getByLabelText("脱敏只读 YAML");
     expect(preview).toHaveTextContent("••••••••");
     expect(preview).not.toHaveTextContent("synthetic-broker-password");
   });
@@ -872,19 +882,22 @@ describe("device control execution feedback", () => {
     const draft = { title: "保存高危配置草稿？", report, suffix: "47e2", submit: save };
     const view = render(<ConfigRiskDialog job={draft} close={close} current />);
 
-    const first = within(await screen.findByRole("dialog", { name: draft.title }));
-    fireEvent.click(first.getByRole("checkbox"));
+    const first = within(await modalByTitle(draft.title));
+    const ackLabel = "我知晓设备可能断联并已确认恢复方式";
+    const confirmLabel = "确认断联级修改";
+    const confirmSelector = { selector: "button span" };
+    fireEvent.click(first.getByLabelText(ackLabel));
     fireEvent.change(first.getByLabelText("设备 ID 后 4 位"), { target: { value: "47E2" } });
-    fireEvent.click(first.getByRole("button", { name: "确认断联级修改" }));
+    fireEvent.click(first.getByText(confirmLabel, confirmSelector));
     expect(save).toHaveBeenCalledWith({ l1Confirm: "47E2" });
 
     const next = { ...draft, title: "下发已保存草稿 #5？", submit: push };
     view.rerender(<ConfigRiskDialog job={next} close={close} current />);
 
-    const second = within(await screen.findByRole("dialog", { name: next.title }));
-    const ack = second.getByRole("checkbox");
+    const second = within(await modalByTitle(next.title));
+    const ack = second.getByLabelText(ackLabel);
     const suffix = second.getByLabelText("设备 ID 后 4 位");
-    const confirm = second.getByRole("button", { name: "确认断联级修改" });
+    const confirm = second.getByText(confirmLabel, confirmSelector).closest("button")!;
     expect(ack).not.toBeChecked();
     expect(suffix).toHaveValue("");
     expect(confirm).toBeDisabled();
@@ -903,9 +916,9 @@ describe("device control execution feedback", () => {
 
     const shortId = { ...next, suffix: "7e2" };
     view.rerender(<ConfigRiskDialog job={shortId} close={close} current />);
-    fireEvent.click(second.getByRole("checkbox"));
-    fireEvent.change(second.getByLabelText("设备 ID 后 4 位"), { target: { value: "7E2" } });
-    expect(second.getByRole("button", { name: "确认断联级修改" })).toBeDisabled();
+    fireEvent.click(ack);
+    fireEvent.change(suffix, { target: { value: "7E2" } });
+    expect(confirm).toBeDisabled();
   });
 
   it("uses the same localized error message for device and task snapshot receipts", () => {
