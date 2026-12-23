@@ -168,6 +168,10 @@ services:
       - kafka
     ports:
       - "${SYSLOG_TCP_BIND_ADDR:-0.0.0.0}:${SYSLOG_TCP_HOST_PORT:-9080}:9080/tcp"
+    sysctls:
+      net.ipv4.tcp_keepalive_time: 60
+      net.ipv4.tcp_keepalive_intvl: 15
+      net.ipv4.tcp_keepalive_probes: 4
     expose: ["9600"]
     environment:
       LS_JAVA_OPTS: ${LOGSTASH_JAVA_OPTIONS:--Xms256m -Xmx512m}

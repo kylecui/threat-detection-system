@@ -612,14 +612,16 @@ public class StreamProcessingJob {
             boolean isExpiringSoon = false;
             long daysUntilExpiry = -1;
             
-            if (event.getDevEndTime() != -1) {
-                if (event.getDevEndTime() < currentEpoch) {
-                    isExpired = true;
-                } else {
-                    long secondsUntilExpiry = event.getDevEndTime() - currentEpoch;
-                    daysUntilExpiry = secondsUntilExpiry / 86400;
-                    if (secondsUntilExpiry <= SECONDS_IN_7_DAYS) {
-                        isExpiringSoon = true;
+            long devEndTime = event.getDevEndTime();
+            if (devEndTime != -1) {
+                long referenceEpoch = event.getSentAt() != null ? event.getSentAt().getEpochSecond() : currentEpoch;
+                if (Math.abs(devEndTime - referenceEpoch) > 60L) {
+                    if (devEndTime < currentEpoch) {
+                        isExpired = true;
+                    } else {
+                        long secondsUntilExpiry = devEndTime - currentEpoch;
+                        daysUntilExpiry = secondsUntilExpiry / 86400;
+                        isExpiringSoon = secondsUntilExpiry <= SECONDS_IN_7_DAYS;
                     }
                 }
             }
