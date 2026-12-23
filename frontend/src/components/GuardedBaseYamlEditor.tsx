@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs, Typography } from "antd";
 import {
   array, at, BACKENDS, baseYamlFields, cleanRetiredFields, editablePath, isFrozen, maskBaseYaml,
-  object, patchBaseYaml, pathLabel, summarizeChange, type Field, type GuardReport, type Path,
+  object, patchBaseYaml, pathLabel, summarizeChange, requiresSuperAdmin, type Field, type GuardReport, type Path,
 } from "@/services/baseYaml";
 import schema from "@/services/baseYamlSchema.json";
 import type { ConfigRiskConfirmation } from "@/services/deviceControl";
@@ -10,15 +10,15 @@ import { baseYamlFieldLabel } from "./baseYamlFieldLabels";
 import "./GuardedBaseYamlEditor.css";
 
 type FormSection = [title: string, ...paths: string[]];
-const tabs: { label: string; sections: FormSection[] }[] = [
+const tabs = (superAdmin: boolean): { label: string; sections: FormSection[] }[] => [
   { label: "哨兵与防护名单", sections: [
     ["静态哨兵", "guards.static"],
     ["防护名单", "guards.whitelist", "guards.frozen_ips", "guards.dhcp_exceptions"],
-    ["伪 MAC 地址池", "fake_mac_pool"],
+    ...(superAdmin ? [["伪 MAC 地址池", "fake_mac_pool"] satisfies FormSection] : []),
   ] },
   { label: "蜜罐与定向引导", sections: [
-    ["引导全局参数", "threats.steering.static_guard_yield", "threats.steering.decoy_reply_src_mac",
-      "threats.steering.delivery", "threats.steering.allow_persistent_disposals"],
+    ["引导全局参数", "threats.steering.static_guard_yield", ...(superAdmin ? ["threats.steering.decoy_reply_src_mac",
+      "threats.steering.delivery", "threats.steering.allow_persistent_disposals"] : [])],
     ["蜜罐后端（内置只读 + 外置可编辑）", BACKENDS],
     ["定向引导规则", "threats.steering.rules"],
   ] },
@@ -30,15 +30,20 @@ const tabs: { label: string; sections: FormSection[] }[] = [
     ["旁路与子网隔离", "containment.bypass", "containment.switch", "containment.subnet_containment"],
     ["自动策略 (policy_auto)", "policy_auto"],
     ["手工策略 (policies)", "policies"],
-    ["阻断与 ARP 主动防御", "block", "arp_spoof"],
+    ...(superAdmin ? [["阻断与 ARP 主动防御", "block", "arp_spoof"] satisfies FormSection] : []),
   ] },
-  { label: "日志、采集与存储", sections: [
+  { label: superAdmin ? "日志、采集与存储" : "日志与存储", sections: [
     ["系统与运行日志", "system.log_level", "log.format", "log.heartbeat_interval_sec", "log.timezone"],
     ["Syslog 外发", "log.syslog"],
     ["MQTT 数据外发", "log.mqtt"],
-    ["HTTPS 与平台上传", "log.https", "uploader"],
-    ["采集与去重", "collector", "dedup"],
-    ["归档与日志接入", "storage", "log_ingest"],
+    ...(superAdmin ? [
+      ["HTTPS 与平台上传", "log.https", "uploader"],
+      ["采集与去重", "collector", "dedup"],
+      ["归档与日志接入", "storage", "log_ingest"],
+    ] satisfies FormSection[] : [
+      ["HTTPS 外发", "log.https"],
+      ["存储与归档", "storage.rotate", "storage.disk_alert_pct", "storage.max_archive_gb"],
+    ] satisfies FormSection[]),
   ] },
   { label: "发现与网络作用域", sections: [
     ["设备发现", "discovery"],
@@ -148,7 +153,7 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
   const interfaces = array(at(candidate, "system.interfaces")).map(object);
   const monitors = interfaces.filter(row => row.role === "monitor");
   const backends = array(at(candidate, BACKENDS)).map(object);
-  const editable=(rule:Field,path:Path)=>editablePath(rule,path,candidate,report,superAdmin&&unlocked,
+  const editable=(rule:Field,path:Path)=>editablePath(rule,path,candidate,report,superAdmin,unlocked,
     readonly||disabled,pro);
   function patch(path:Path,value:unknown,operation?:"set"|"append"|"delete") {
     try { const next=patchBaseYaml(text,path,value,operation); if (next!==text) onEdit(next); setPatchError(false); }
@@ -161,7 +166,9 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
     const off=!editable(rule,path);
     const common={"aria-label":label,disabled:off};
     let input;
-    const options: {value:string|number;label:string}[]|undefined=rule.type==="select" ? rule.options?.map(value=>({label:value,value}))
+    const options: {value:string|number;label:string}[]|undefined=rule.type==="select" ? rule.options
+      ?.filter(value => superAdmin || !requiresSuperAdmin(rule.path, value))
+      .map(value=>({label:value,value}))
       : rule.type==="monitor" ? monitors.map(x=>({value:String(x.name),label:String(x.name)}))
       : rule.type==="backend-id" ? backends.map(x=>({value:Number(x.id),label:String(x.name||x.uid||x.id)}))
       : rule.type==="backend-uid" ? backends.filter(x=>Boolean(x.uid)).map(x=>({value:String(x.uid),label:String(x.name||x.uid||x.id)}))
@@ -186,9 +193,9 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
       options={[{value:-1,label:"继承"},{value:0,label:"关闭"},{value:1,label:"开启"}]} onChange={next=>patch(path,next)}/>;
     else input=<Input {...common} value={valueText} onChange={event=>patch(path,event.target.value)} />;
     const invalid=report.errors.some(error=>error.startsWith(label+" ·"));
-    return <label key={label} className={"tds-base-yaml__field"+(invalid?" tds-base-yaml__field--invalid":"")} title={label}>
+    return <div key={label} className={"tds-base-yaml__field"+(invalid?" tds-base-yaml__field--invalid":"")} title={label}>
       <span>{fieldName(rule)}</span>{input}
-    </label>;
+    </div>;
   }
   function editor(rule:Field,path:Path,group:Field[],sectionTitle?:string) {
     const key=pathLabel(path);
@@ -196,13 +203,13 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
     if (rule.type!=="array") return control(rule,path);
     const entries=array(value);
     if (rule.path==="containment.allowed_modes") {
-      return <label key={key} className="tds-base-yaml__field" title={key}>
+      return <div key={key} className="tds-base-yaml__field" title={key}>
         <span>{fieldName(rule)}</span>
         <Select<string[]> aria-label={key} mode="multiple" disabled={!editable(rule,path)}
           options={["bypass","switch","inline"].map(value=>({value}))}
           value={entries.filter((entry):entry is string=>typeof entry==="string")}
           onChange={modes=>patch(path,modes)} />
-      </label>;
+      </div>;
     }
     const descendants=group.filter(field=>field.path.startsWith(rule.path+".#"));
     const scalar=descendants.find(field=>field.path===rule.path+".#");
@@ -258,7 +265,14 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
   function renderSection([title, ...paths]: FormSection, group: Field[]) {
     const fields = paths.flatMap(prefix => group.filter(rule => matchesPath(rule.path, prefix)));
     const collection = paths.length === 1 && fields.find(rule => rule.type === "array" && rule.path === paths[0]);
-    if (collection) return editor(collection, collection.path.split("."), fields, title);
+    if (collection) {
+      const content = editor(collection, collection.path.split("."), fields, title);
+      if (collection.path !== "policies" || at(candidate, "system.mode") !== "bypass") return content;
+      return <div className="tds-base-yaml__sections" key={title}>
+        {content}
+        <Typography.Text type="secondary">旁路模式下 drop 策略仅暂存记录，不执行内联丢包。</Typography.Text>
+      </div>;
+    }
 
     const roots = fields.filter(rule => !fields.some(parent => parent.type === "array" &&
       rule.path.startsWith(parent.path + ".#")));
@@ -282,14 +296,16 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
       {interfaces.length === 0 && <Typography.Text type="secondary">暂无物理网口</Typography.Text>}
       {interfaces.map((row, index) => {
         const path: Path = ["system", "interfaces", index];
-        const title = joinIdentity(row.name || `网口 ${index + 1}`, row.role, row.subnet);
+        const name = String(row.name || `网口 ${index + 1}`);
+        const title = superAdmin ? joinIdentity(name, row.role, row.subnet) : name;
         return <section key={pathLabel(path)} className="tds-base-yaml__interface" aria-label={title}>
           <h4 className="tds-base-yaml__identity" title={pathLabel(path)}>{title}</h4>
           {renderDynamic(physical, [...path, "dynamic"])}
           {array(row.vlans).map((item, vlanIndex) => {
             const vlan = object(item);
             const vlanPath = [...path, "vlans", vlanIndex];
-            const vlanTitle = joinIdentity(`VLAN ${vlan.id ?? vlanIndex + 1}`, vlan.name, vlan.subnet || vlan.address);
+            const vlanTitle = joinIdentity(`VLAN ${vlan.id ?? vlanIndex + 1}`, vlan.name,
+              superAdmin ? vlan.subnet || vlan.address : undefined);
             return <section key={pathLabel(vlanPath)} className="tds-base-yaml__vlan" aria-label={vlanTitle}>
               <h5 className="tds-base-yaml__identity" title={pathLabel(vlanPath)}>{vlanTitle}</h5>
               {renderDynamic(virtual, vlanPath)}
@@ -303,7 +319,7 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
     {pro && <Alert type="warning" showIcon message="Pro 许可限制下发与蜜罐引导编辑" />}
     {patchError && <Alert type="error" showIcon message="字段编辑失败，请重新读取配置" />}
     {!text ? <Typography.Text type="secondary">读取设备配置后开始编辑</Typography.Text> : <>
-      <Segmented value={view} options={[{value:"form",label:"可视化表单"},{value:"yaml",label:"只读 YAML 与变更 Diff"}]} onChange={setView}/>
+      <Segmented value={view} options={[{value:"form",label:"参数配置"},{value:"yaml",label:"变更预览"}]} onChange={setView}/>
       {report.errors.length>0 && <Alert type="error" showIcon message="配置预检未通过"
         description={<><ul className="tds-base-yaml__issues">{report.errors.slice(0,12).map(error=><li key={error}>{error}</li>)}</ul>
           {schema.retired.some(key=>at(candidate,key)!==undefined)&&!readonly&&<Button size="small" onClick={()=>{
@@ -311,8 +327,9 @@ export default function GuardedBaseYamlEditor({ text, report, readonly, superAdm
           }}>清理废弃字段</Button>}</>}/>}
       {view==="yaml" ? <>
         <ChangeList report={report}/>
-        <pre className="tds-base-yaml__yaml" aria-label="脱敏只读 YAML">{maskBaseYaml(text)}</pre>
-      </> : <Tabs items={tabs.map(({ label, sections },index)=>{
+        <Collapse size="small" items={[{ key: "raw", label: "查看脱敏配置原文（只读）",
+          children: <pre className="tds-base-yaml__yaml" aria-label="脱敏只读配置">{maskBaseYaml(text)}</pre> }]}/>
+      </> : <Tabs items={tabs(superAdmin).slice(0, superAdmin ? 6 : 4).map(({ label, sections },index)=>{
         const group=baseYamlFields.filter(rule=>rule.group===index+1);
         const general=group.filter(rule=>rule.risk!==1);
         const highRisk = group.filter(rule => rule.risk === 1);

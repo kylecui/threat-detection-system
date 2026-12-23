@@ -58,6 +58,44 @@ class BaseYamlGuardTest {
         BaseYamlGuard.validate(edit,context(vlan,Map.of()),JSON.createObjectNode(),JSON.createObjectNode(),"SERIAL-A",CUSTOMER,"config.validate");
     }
 
+    @Test void customerScopeRejectsRestrictedChangesEvenWithRiskAcknowledgement() {
+        var customerAck = new BaseYamlGuard.Confirmation(false, true, null);
+        var superAdmin = new BaseYamlGuard.Confirmation(true, false, null);
+        var superAck = new BaseYamlGuard.Confirmation(true, true, null);
+        Map<String, String> candidates = Map.of(
+                "arp_spoof.enabled", sample.replaceFirst("(?m)(^arp_spoof:\\R  enabled: )false", "$1true"),
+                "block.max_concurrent", sample.replace("max_concurrent: 32", "max_concurrent: 33"),
+                "containment.audit_enabled", sample.replace("audit_enabled: true", "audit_enabled: false"),
+                "containment.audit_immutable", sample.replace("audit_immutable: true", "audit_immutable: false"));
+        candidates.forEach((path, candidate) -> {
+            assertNotEquals(sample, candidate);
+            denied(candidate, customerAck, HttpStatus.FORBIDDEN, "config_super_admin_only: " + path);
+            if (!path.equals("block.max_concurrent"))
+                denied(candidate, superAdmin, HttpStatus.BAD_REQUEST, "config_risk_ack_required: " + path);
+            validate(candidate, path.equals("block.max_concurrent") ? superAdmin : superAck);
+        });
+        for (String level : new String[]{"debug", "trace"}) {
+            String candidate = sample.replace("log_level: info", "log_level: " + level);
+            assertNotEquals(sample, candidate);
+            denied(candidate, customerAck, HttpStatus.FORBIDDEN, "config_super_admin_only: system.log_level");
+            validate(candidate, superAdmin);
+            BaseYamlGuard.validate(candidate, context(candidate, Map.of()), JSON.createObjectNode(),
+                    JSON.createObjectNode(), "SERIAL-A", CUSTOMER, "config.draft");
+        }
+        denied(sample.replaceFirst("(?ms)^block:.*?(?=^\\S)", ""), CUSTOMER, HttpStatus.FORBIDDEN, "config_super_admin_only: block");
+    }
+
+    @Test void customerCanChangeBusinessSettings() {
+        String observed = sample.replace("rotate: monthly", "rotate: off");
+        String candidate = observed.replace("log_level: info", "log_level: warn")
+                .replace("rotate: off", "rotate: monthly")
+                .replace("static_guard_yield: true", "static_guard_yield: false");
+        assertNotEquals(sample, observed);
+        assertNotEquals(observed, candidate);
+        BaseYamlGuard.validate(candidate, context(observed, Map.of()), JSON.createObjectNode(),
+                JSON.createObjectNode(), "SERIAL-A", CUSTOMER, "config.draft");
+    }
+
     @Test void dangerousAndEmptyArraysRequireAck() {
         String changed=sample.replaceFirst("(?m)(    engine: ).+$","$1inline_drop");
         assertFalse(sample.equals(changed));

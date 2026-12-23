@@ -1,5 +1,7 @@
 import { theme, type ThemeConfig } from "antd";
 
+export const drawerPopupZIndex = 1200;
+
 /**
  * Ant Design theme for the whole application (tokens + component tokens).
  *
@@ -43,7 +45,7 @@ export function createAppTheme({ isDarkMode, accent }: AppThemeOptions): ThemeCo
     components: {
       Button: { primaryShadow: "none", fontWeight: 600 },
       Card: { headerFontSize: 15, headerHeight: 50, bodyPadding: 20 },
-      Drawer: { zIndexPopup: 1200 },
+      Drawer: { zIndexPopup: drawerPopupZIndex },
       Form: {
         itemMarginBottom: 18,
         labelColor: isDarkMode ? "#c5d0da" : "#344555",

@@ -5,6 +5,7 @@ import {
   Button,
   Collapse,
   Descriptions,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -14,7 +15,7 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { DownOutlined, ReloadOutlined } from "@ant-design/icons";
 import DateTimeText from "./DateTimeText";
 import {
   controlWriters,
@@ -72,7 +73,10 @@ const statusLabels: Record<string, string> = {
   deviceId: "设备标识",
   lastSeen: "控制面最后通信",
   configVersion: "配置版本",
+  firmware: "固件版本",
+  firmwareVersion: "固件版本",
 };
+const unconfirmed = "本次请求未确认。编辑内容已保留，再次提交相同操作将使用同一幂等键。";
 const activeTaskPhases = new Set([
   "accepted",
   "broker_acked",
@@ -103,7 +107,7 @@ export default function DeviceControlPanel({
   const [enabled, setEnabled] = useState(false);
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [operationError, setOperationError] = useState(false);
+  const [operationError, setOperationError] = useState<string>();
   const [yaml, setYaml] = useState("");
   const [config, setConfig] = useState<Record<string, any>>({});
   const [revision, setRevision] = useState<number>();
@@ -164,10 +168,10 @@ export default function DeviceControlPanel({
           signal?.aborted ||
           !mounted.current ||
           scope.current !== requestScope ||
-          contextEpoch.current !== requestEpoch ||
-          requestSeq !== loadSeq.current
+          contextEpoch.current !== requestEpoch
         )
           return;
+        if (requestSeq !== loadSeq.current) return history;
         setReady(status.ready);
         setEnabled(status.enabled);
         setRecords(history);
@@ -211,17 +215,17 @@ export default function DeviceControlPanel({
           if (
             (row.action === "config.draft" ||
               row.action === "config.restore") &&
-            snapshot?.scope === requestScope
+            snapshot?.scope === requestScope && snapshot.action === row.action
           ) {
-            setRevision(result.id);
+            const yamlText = typeof result.yamlText === "string" ? result.yamlText : snapshot.text;
+            setConfig(current => ({
+              ...current, draft: { ...result, yamlText }, etag: result.id, baseToken: result.baseToken,
+            }));
             setEditBase({ etag: result.id, token: result.baseToken });
             setBaseToken(result.baseToken);
             if (snapshot.seq === editSeq.current) {
-              setYaml(
-                typeof result.yamlText === "string"
-                  ? result.yamlText
-                  : snapshot.text,
-              );
+              setRevision(result.id);
+              setYaml(yamlText);
               dirtyRef.current = false;
               setDirty(false);
             }
@@ -229,6 +233,7 @@ export default function DeviceControlPanel({
           applied.current.add(versionKey);
         }
         setResultError(decodeFailed);
+        return history;
       } catch {
         if (
           !signal?.aborted &&
@@ -267,6 +272,7 @@ export default function DeviceControlPanel({
     setNewViolation(false);
     setEventReads([]);
     setResultError(false);
+    setOperationError(undefined);
     setRiskDialog(undefined);
     const abort = new AbortController();
     void load(abort.signal);
@@ -366,7 +372,8 @@ export default function DeviceControlPanel({
   }, [enabled, customerId, devSerial, scopeKey, load]);
 
   const run = useCallback(
-    async (action: string, params: Record<string, unknown> = {}, background = false, confirmation?: ConfigRiskConfirmation) => {
+    async (action: string, params: Record<string, unknown> = {}, background = false,
+      confirmation?: ConfigRiskConfirmation, pushAfterDraft = false) => {
       if (
         busyRef.current ||
         !mounted.current ||
@@ -376,17 +383,15 @@ export default function DeviceControlPanel({
         return;
       const requestScope = scopeKey;
       const requestEpoch = contextEpoch.current;
+      const current = () => mounted.current && scope.current === requestScope && contextEpoch.current === requestEpoch;
       const submitted = {
         scope: requestScope,
         seq: editSeq.current,
         text: yaml,
         action,
       };
-      try {
-        busyRef.current = true;
-        setBusy(true);
-        setOperationError(false);
-        const fingerprint = JSON.stringify({ action, params });
+      const submit = async (nextAction: string, nextParams: Record<string, unknown>) => {
+        const fingerprint = JSON.stringify({ action: nextAction, params: nextParams });
         if (retry.current?.fingerprint !== fingerprint)
           retry.current = { fingerprint, key: createUuidV4() };
         const requestOptions: [AbortSignal?, boolean?, ConfigRiskConfirmation?] =
@@ -395,33 +400,52 @@ export default function DeviceControlPanel({
         const accepted = await deviceControl.submit(
           customerId,
           devSerial,
-          action,
-          params,
+          nextAction,
+          nextParams,
           retry.current.key,
           ...requestOptions,
         );
-        if (
-          !mounted.current ||
-          scope.current !== requestScope ||
-          contextEpoch.current !== requestEpoch
-        )
-          return;
-        snapshots.current.set(accepted.requestId, submitted);
-        retry.current = undefined;
+        if (current()) {
+          if (nextAction === action) snapshots.current.set(accepted.requestId, submitted);
+          retry.current = undefined;
+        }
+        return accepted;
+      };
+      let failure = pushAfterDraft ? "暂存配置请求未确认，已停止下发。编辑内容已保留。" : unconfirmed;
+      try {
+        busyRef.current = true;
+        setBusy(true);
+        setOperationError(undefined);
+        const accepted = await submit(action, params);
+        if (!current()) return;
+        if (pushAfterDraft) {
+          const timeout = AbortSignal.timeout(120_000);
+          let draft = accepted;
+          do {
+            const history = await load(timeout, true);
+            if (!current()) return;
+            draft = history?.find(row => row.requestId === accepted.requestId && row.action === action) ?? draft;
+            if (!pending.has(draft.phase) || timeout.aborted) break;
+            await new Promise(resolve => window.setTimeout(resolve, 1000));
+          } while (!timeout.aborted && current());
+          if (!current()) return;
+          const result = draft.phase === "completed" ? controlResult(draft) : undefined;
+          if (!result) {
+            setOperationError(timeout.aborted || draft.phase === "timed_out"
+              ? "暂存配置超时，已停止下发。"
+              : draft.phase === "completed" ? "暂存结果无法读取，已停止下发。"
+                : `暂存配置失败（${phaseLabels[draft.phase] ?? draft.phase}），已停止下发。`);
+            return;
+          }
+          failure = "配置已暂存，下发请求未确认。再次提交相同操作将使用同一幂等键。";
+          await submit("config.push", { revision_id: result.id });
+          if (!current()) return;
+        }
         await load(undefined, background);
       } catch {
-        if (
-          mounted.current &&
-          scope.current === requestScope &&
-          contextEpoch.current === requestEpoch
-        )
-          setOperationError(true);
+        if (current()) setOperationError(failure);
       } finally {
-        if (
-          mounted.current &&
-          scope.current === requestScope &&
-          contextEpoch.current === requestEpoch
-        ) {
+        if (current()) {
           busyRef.current = false;
           setBusy(false);
         }
@@ -452,7 +476,7 @@ export default function DeviceControlPanel({
         if (!mounted.current || contextEpoch.current !== confirmationEpoch)
           return;
         if (editSeq.current !== confirmationEdit) {
-          setOperationError(true);
+          setOperationError(unconfirmed);
           return;
         }
         return options.onOk?.();
@@ -497,19 +521,23 @@ export default function DeviceControlPanel({
   const comparisonBase = config.observed?.yamlText ?? config.applied?.yamlText ?? "";
   const deviceStatus = latest("device.status");
   const pro = isProLicense(deviceStatus, config, diagnostics);
-  const report = useMemo(() => inspectBaseYaml(comparisonBase, yaml, config, diagnostics ?? {}),
-    [comparisonBase, yaml, config, diagnostics]);
+  const report = useMemo(() => inspectBaseYaml(comparisonBase, yaml, config, diagnostics ?? {}, isSuperAdmin),
+    [comparisonBase, yaml, config, diagnostics, isSuperAdmin]);
   const invalid = report.errors.length > 0 || report.l1 && !isSuperAdmin;
+  const draftParams = { yaml_text: yaml, expected_revision: editBase.etag, expected_base_token: editBase.token };
+  const canSaveDraft = allowed("config.draft") && !!yaml && !!editBase.token && !invalid;
+  const needsDraft = dirty || revision == null;
   const selectBaseline = (document: ConfigDocument, draft = false) => {
     replaceText(document.yamlText, !draft && document !== (config.observed || config.applied));
     setEditBase({ etag: Number(config.etag), token: config.baseToken });
     setRevision(draft ? document.id : undefined);
   };
-  const guardRun = (action: string, params: Record<string, unknown>, candidate: string, title: string, confirm = false) => {
-    const analysis = candidate === yaml ? report : inspectBaseYaml(comparisonBase, candidate, config, diagnostics ?? {});
+  const guardRun = (action: string, params: Record<string, unknown>, candidate: string, title: string,
+    confirm = false, pushAfterDraft = false) => {
+    const analysis = candidate === yaml ? report : inspectBaseYaml(comparisonBase, candidate, config, diagnostics ?? {}, isSuperAdmin);
     if (analysis.errors.length || analysis.l1 && !isSuperAdmin || pro &&
-        (["config.push","task.retry"].includes(action) || analysis.changes.some(change => change.path.startsWith("threats.steering")))) {
-      setOperationError(true);
+        (pushAfterDraft || ["config.push","task.retry"].includes(action) || analysis.changes.some(change => change.path.startsWith("threats.steering")))) {
+      setOperationError(unconfirmed);
       return;
     }
     if (!(analysis.l1 || analysis.l2 || confirm)) {
@@ -520,7 +548,7 @@ export default function DeviceControlPanel({
     setRiskDialog({
       title, report: analysis, suffix: String(deviceId || devSerial).slice(-4),
       epoch: pageEpoch, seq: editSeq.current, config, diagnosticsKey,
-      submit: (ack) => run(action,params,false,ack),
+      submit: (ack) => run(action, params, false, ack, pushAfterDraft),
     });
   };
   const retryDoc = (row: ControlRecord) => {
@@ -558,16 +586,11 @@ export default function DeviceControlPanel({
           message="结果读取异常，可查询原任务。编辑内容已保留。"
         />
       )}
-      {dirty && (
-        <Typography.Text type="warning">
-          仍有未保存编辑；已保存的旧草稿不会包含这些输入。
-        </Typography.Text>
-      )}
       {operationError && (
         <Alert
           type="error"
           showIcon
-          message="本次请求未确认。编辑内容已保留，再次提交相同操作将使用同一幂等键。"
+          message={operationError}
         />
       )}
       <Alert
@@ -590,32 +613,19 @@ export default function DeviceControlPanel({
           onClick={() => void load()}
           disabled={busy}
         >
-          刷新结果
+          刷新设备
         </Button>
-        <Button
-          onClick={() => void run("capabilities")}
-          disabled={!ready || busy}
-        >
-          读取授权能力
-        </Button>
-        <Button
-          disabled={!allowed("device.status")}
-          onClick={() => void run("device.status")}
-        >
-          设备状态
-        </Button>
-        <Button
-          disabled={!allowed("config.read")}
-          onClick={() => void run("config.read")}
-        >
-          读取配置和版本
-        </Button>
-        <Button
-          disabled={!allowed("lock.read")}
-          onClick={() => void run("lock.read")}
-        >
-          读取锁状态
-        </Button>
+        <Dropdown trigger={["click"]} menu={{
+          items: [
+            { key: "config.read", label: "同步设备配置", disabled: !allowed("config.read") },
+            { key: "device.status", label: "同步设备状态", disabled: !allowed("device.status") },
+            { key: "capabilities", label: "读取授权能力", disabled: !ready || busy },
+            { key: "lock.read", label: "读取锁状态", disabled: !allowed("lock.read") },
+          ],
+          onClick: ({ key }) => void run(key),
+        }}>
+          <Button>更多操作 <DownOutlined /></Button>
+        </Dropdown>
       </Space>
       {deviceStatus && (
         <Descriptions
@@ -633,32 +643,13 @@ export default function DeviceControlPanel({
           )}
         />
       )}
-      <Typography.Text type="secondary">
-        编辑基线：{editBase.etag}{" "}草稿版本：{revision ?? "未保存"}
+      <Typography.Text type={dirty ? "warning" : "secondary"}>
+        {revision != null ? "正在编辑已暂存修改" : dirty ? "有未保存的配置修改" : "当前显示设备生效配置"}
       </Typography.Text>
       <Space wrap>
-        {(["observed", "desired", "applied", "draft"] as const).map((key) => (
-          <Button
-            key={key}
-            disabled={!config[key]}
-            onClick={() => selectBaseline(config[key], key === "draft")}
-          >
-            {
-              {
-                observed: "设备报告",
-                desired: "目标配置",
-                applied: "已确认配置",
-                draft: "编辑草稿",
-              }[key]
-            }
-          </Button>
-        ))}
+        <Button disabled={!config.observed} onClick={() => selectBaseline(config.observed)}>当前生效配置</Button>
+        {config.draft && <Button onClick={() => selectBaseline(config.draft, true)}>已暂存修改</Button>}
       </Space>
-      {config.draft && revision == null && (
-        <Typography.Text type="secondary">
-          存在已保存草稿 #{config.draft.id}，可点击「编辑草稿」查看
-        </Typography.Text>
-      )}
       <GuardedBaseYamlEditor key={"yaml-editor:"+scopeKey} text={yaml} report={report} readonly={!configWriter}
         superAdmin={isSuperAdmin} pro={pro} onEdit={replaceText} disabled={!observed || stale || !ready} />
       <PermissionGate
@@ -669,28 +660,24 @@ export default function DeviceControlPanel({
             disabled={!allowed("config.validate") || !yaml || invalid}
             onClick={() => guardRun("config.validate", { yaml_text: yaml }, yaml, "校验高危配置？")}
           >
-            校验YAML
+            检查配置
           </Button>
           <Button
-            disabled={!allowed("config.draft") || !yaml || !editBase.token || invalid}
-            onClick={() =>
-              guardRun("config.draft", {
-                yaml_text: yaml,
-                expected_revision: editBase.etag,
-                expected_base_token: editBase.token,
-              }, yaml, "保存高危配置草稿？")
-            }
+            disabled={!canSaveDraft}
+            onClick={() => guardRun("config.draft", draftParams, yaml, "暂存高危配置？")}
           >
-            保存草稿
+            仅暂存
           </Button>
           <Button
             type="primary"
-            disabled={!allowed("config.push") || !revision || dirty || invalid || pro}
+            disabled={!allowed("config.push") || !yaml || invalid || pro || (needsDraft && !canSaveDraft)}
             onClick={() =>
-              guardRun("config.push", { revision_id: revision }, yaml, `下发已保存草稿 #${revision}？`, true)
+              needsDraft
+                ? guardRun("config.draft", draftParams, yaml, "保存并下发配置？", true, true)
+                : guardRun("config.push", { revision_id: revision }, yaml, "下发已暂存修改？", true)
             }
           >
-            下发草稿
+            保存并下发
           </Button>
         </Space>
       </PermissionGate>
@@ -701,6 +688,10 @@ export default function DeviceControlPanel({
             label: "历史与恢复",
             children: (
               <Space direction="vertical" style={{ width: "100%" }}>
+                {(config.desired || config.applied) && <Space wrap>
+                  {config.desired && <Button onClick={() => selectBaseline(config.desired)}>目标配置</Button>}
+                  {config.applied && <Button onClick={() => selectBaseline(config.applied)}>已确认配置</Button>}
+                </Space>}
                 <Button
                   disabled={!allowed("config.history")}
                   onClick={() => void run("config.history", { limit: 50 })}

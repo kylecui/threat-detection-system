@@ -64,6 +64,7 @@ final class BaseYamlGuard {
             }
         }
         JsonNode after = parse(text, limit, false);
+        if (!confirmation.superAdmin()) enforceCustomerScope(before, after);
         if (isPro(device, config, diagnostics)
                 && ("config.push".equals(action) || !at(before, "threats.steering").equals(at(after, "threats.steering"))))
             throw forbidden("cloud_config_management_not_licensed", "");
@@ -106,6 +107,33 @@ final class BaseYamlGuard {
                 throw bad("config_l1_confirmation_required", walk.l1);
         }
         if (walk.risk != null && !confirmation.riskAck()) throw bad("config_risk_ack_required", walk.risk);
+    }
+
+    private static void enforceCustomerScope(JsonNode before, JsonNode after) {
+        for (String section : List.of("arp_spoof", "block")) {
+            String path = firstChangedPath(before.path(section), after.path(section), section);
+            if (path != null) throw forbidden("config_super_admin_only", safe(path));
+        }
+        for (String path : List.of("containment.audit_enabled", "containment.audit_immutable")) {
+            if (!at(before, path).equals(at(after, path))) throw forbidden("config_super_admin_only", path);
+        }
+        String logLevel = "system.log_level";
+        JsonNode level = at(after, logLevel);
+        if (!at(before, logLevel).equals(level) && ("trace".equals(level.asText()) || "debug".equals(level.asText())))
+            throw forbidden("config_super_admin_only", logLevel);
+    }
+
+    private static String firstChangedPath(JsonNode before, JsonNode after, String path) {
+        if (before.equals(after)) return null;
+        if (before.isObject() && after.isObject()) {
+            var names = new LinkedHashSet<>(keys(before));
+            names.addAll(keys(after));
+            for (String name : names) {
+                String changed = firstChangedPath(before.path(name), after.path(name), join(path, name));
+                if (changed != null) return changed;
+            }
+        }
+        return path;
     }
 
     private static boolean isPro(JsonNode... inputs) {

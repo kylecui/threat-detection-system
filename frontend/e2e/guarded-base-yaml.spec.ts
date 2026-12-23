@@ -57,26 +57,35 @@ async function openEditor(page: Page, role: "SUPER_ADMIN" | "CUSTOMER_ADMIN", wi
 }
 
 test("opens on the live report and keeps an older draft available without historical result warnings", async ({ page }) => {
-  const { drawer } = await openEditor(page, "CUSTOMER_ADMIN", true);
+  const { drawer, requests } = await openEditor(page, "CUSTOMER_ADMIN", true);
   const preflight = drawer.getByText("配置预检未通过");
   const warning = drawer.getByText("结果读取异常，可查询原任务。编辑内容已保留。");
-  await expect(drawer.getByText("存在已保存草稿 #5，可点击「编辑草稿」查看")).toBeVisible();
+  await expect(drawer.getByText("当前显示设备生效配置")).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "刷新设备" })).toBeEnabled();
+  await drawer.getByRole("button", { name: "更多操作" }).click();
+  await expect(page.getByRole("menuitem", { name: "同步设备配置" })).toBeEnabled();
+  await expect(page.getByRole("menuitem", { name: "同步设备状态" })).toBeDisabled();
+  await page.getByRole("menuitem", { name: "同步设备配置" }).click();
+  await expect.poll(() => requests.map(request => request.action)).toEqual(["config.read"]);
   await expect(preflight).toHaveCount(0);
   await expect(warning).toHaveCount(0);
-  await expect(drawer.getByRole("button", { name: "保存草稿", exact: true })).toBeEnabled();
-  await expect(drawer.getByRole("button", { name: "下发草稿", exact: true })).toBeDisabled();
+  await expect(drawer.getByRole("button", { name: "检查配置", exact: true })).toBeEnabled();
+  await expect(drawer.getByRole("button", { name: "仅暂存", exact: true })).toBeEnabled();
+  await expect(drawer.getByRole("button", { name: "保存并下发", exact: true })).toBeEnabled();
 
-  await drawer.getByRole("button", { name: "编辑草稿", exact: true }).click();
-  await expect(drawer.getByText(/草稿版本：5/)).toBeVisible();
+  await drawer.getByRole("button", { name: "已暂存修改", exact: true }).click();
+  await expect(drawer.getByText("正在编辑已暂存修改")).toBeVisible();
   await expect(preflight).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "保存并下发", exact: true })).toBeDisabled();
   await expect(drawer.getByText(/^threats\.steering\.disposals ·/)).toBeVisible();
-  await drawer.getByRole("button", { name: "设备报告", exact: true }).click();
+  await drawer.getByRole("button", { name: "当前生效配置", exact: true }).click();
   await expect(preflight).toHaveCount(0);
   await expect(warning).toHaveCount(0);
 });
 
-test("organizes all six tabs and scopes dynamic fields to their physical interface and VLAN", async ({ page }) => {
-  const { drawer } = await openEditor(page, "CUSTOMER_ADMIN");
+test("gives super admins six tabs and scopes dynamic fields to their physical interface and VLAN", async ({ page }) => {
+  const { drawer } = await openEditor(page, "SUPER_ADMIN");
+  await expect(drawer.getByRole("tab")).toHaveCount(6);
   const first = drawer.getByRole("region", { name: "enp2s0 · monitor · 192.168.2.0/24", exact: true });
   const second = drawer.getByRole("region", { name: "enp3s0 · monitor", exact: true });
   const vlan3 = second.getByRole("region", { name: "VLAN 3 · VLAN · 192.168.120.0/24", exact: true });
@@ -88,7 +97,7 @@ test("organizes all six tabs and scopes dynamic fields to their physical interfa
   await expect(first.getByRole("switch", { name: "system.interfaces.0.dynamic.auto_discover" })).toBeChecked();
   await expect(vlan4.getByRole("switch", { name: "system.interfaces.1.vlans.1.auto_discover" })).not.toBeChecked();
   const vlanMax = "system.interfaces.1.vlans.0.max_entries";
-  await expect(vlan3.locator(`label[title="${vlanMax}"]`)).toHaveText("哨兵上限");
+  await expect(vlan3.locator(`div[title="${vlanMax}"]`)).toHaveText("哨兵上限");
   await vlan3.getByLabel(vlanMax, { exact: true }).fill("1234");
   await expect(vlan3.getByLabel(vlanMax, { exact: true })).toHaveValue("1234");
   await expect(vlan4.getByLabel("system.interfaces.1.vlans.1.max_entries")).toHaveValue("16384");
@@ -127,42 +136,86 @@ test("organizes all six tabs and scopes dynamic fields to their physical interfa
   expect(bounds.overflow).toBeLessThanOrEqual(1);
 });
 
-test("beta.45 structured editor preserves credentials, previews masking, blocks invalid values and confirms L2", async ({page}) => {
-  const {drawer,requests}=await openEditor(page,"CUSTOMER_ADMIN");
-  await expect(drawer.getByRole("tab")).toHaveCount(6);
+test("customer admins see four business tabs and can open and change Ant Design selects", async ({ page }) => {
+  const { drawer } = await openEditor(page, "CUSTOMER_ADMIN");
+  await expect(drawer.getByRole("tab")).toHaveText(["哨兵与防护名单", "蜜罐与定向引导", "主动防御与策略", "日志与存储"]);
+  await expect(drawer.getByLabel("fake_mac_pool.prefix", { exact: true })).toHaveCount(0);
+  const physical = drawer.getByRole("region", { name: "enp2s0", exact: true });
+  await expect(physical.locator(".tds-base-yaml__field")).toHaveCount(5);
+  const warmup = physical.locator('.tds-base-yaml__field[title="system.interfaces.0.dynamic.warmup_mode"] .ant-select');
+  await expect(warmup.locator(".ant-select-selection-item")).toHaveText("burst");
+  await warmup.click();
+  const popup = page.locator(".ant-select-dropdown:visible");
+  await expect(popup).toBeVisible();
+  await popup.locator(".ant-select-item-option-content").filter({ hasText: /^normal$/ }).click();
+  await expect(warmup.locator(".ant-select-selection-item")).toHaveText("normal");
+  await expect(drawer.getByText("有未保存的配置修改")).toBeVisible();
+
+  await drawer.getByRole("tab", { name: "蜜罐与定向引导" }).click();
+  await expect(drawer.getByRole("switch", { name: "threats.steering.static_guard_yield" })).toBeEnabled();
+  await expect(drawer.getByLabel("threats.steering.decoy_reply_src_mac")).toHaveCount(0);
+  await drawer.getByRole("tab", { name: "主动防御与策略" }).click();
+  await expect(drawer.getByLabel("arp_spoof.enabled", { exact: true })).toHaveCount(0);
+  await expect(drawer.getByLabel("block.max_concurrent", { exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("switch", { name: "containment.audit_enabled" })).toBeDisabled();
+  await expect(drawer.getByRole("switch", { name: "containment.audit_immutable" })).toBeDisabled();
+  await expect(drawer.getByText("旁路模式下 drop 策略仅暂存记录，不执行内联丢包。")).toBeVisible();
+  const modes = drawer.locator('.tds-base-yaml__field[title="containment.allowed_modes"] .ant-select');
+  await modes.getByRole("combobox").click();
+  await expect(popup).toBeVisible();
+  await popup.locator(".ant-select-item-option-content").filter({ hasText: /^inline$/ }).click();
+  await expect(modes.locator(".ant-select-selection-item-content")).toHaveText(["bypass", "switch", "inline"]);
+  await drawer.getByRole("tab", { name: "日志与存储" }).click();
+  await expect(drawer.getByRole("heading", { name: "HTTPS 外发" })).toBeVisible();
+  await expect(drawer.getByRole("heading", { name: "存储与归档" })).toBeVisible();
+  const logLevel = drawer.locator('.tds-base-yaml__field[title="system.log_level"] .ant-select');
+  await logLevel.click();
+  await expect(popup.locator(".ant-select-item-option-content")).toHaveText(["info", "warn", "error"]);
+  await popup.locator(".ant-select-item-option-content").filter({ hasText: /^warn$/ }).click();
+  await expect(logLevel.locator(".ant-select-selection-item")).toHaveText("warn");
+});
+
+test("structured editor preserves credentials, masks the preview, and blocks invalid values", async ({page}) => {
+  const {drawer,requests}=await openEditor(page,"SUPER_ADMIN");
   await expect(drawer.getByLabel("完整YAML配置")).toHaveCount(0);
-  await drawer.getByRole("tab",{name:"eBPF 模块与系统基线"}).click();
-  await drawer.getByText("L1 系统 / 网口 / 通道高危区").click();
-  await expect(drawer.getByRole("switch",{name:"解锁 L1 单机高危编辑"})).toHaveCount(0);
-  await expect(drawer.getByLabel("mqtt_sub.keepalive_sec",{exact:true})).toBeDisabled();
-  await drawer.getByRole("tab",{name:"哨兵与防护名单"}).click();
   const field=drawer.getByLabel("fake_mac_pool.prefix",{exact:true});
   await field.fill("invalid");
-  await expect(drawer.getByRole("button",{name:"保存草稿",exact:true})).toBeDisabled();
+  await expect(drawer.getByRole("button",{name:"仅暂存",exact:true})).toBeDisabled();
   await expect(drawer.getByText("配置预检未通过")).toBeVisible();
   await field.fill("02:34:56");
-  await drawer.getByText("只读 YAML 与变更 Diff",{exact:true}).click();
-  const preview=drawer.getByLabel("脱敏只读 YAML");
+  await drawer.getByText("变更预览",{exact:true}).click();
+  const preview=drawer.getByLabel("脱敏只读配置");
+  await expect(drawer.getByText(/→ 02:34:56/)).toBeVisible();
+  await expect(preview).toBeHidden();
+  await drawer.getByText("查看脱敏配置原文（只读）").click();
   await expect(preview).toContainText("••••••••");
   await expect(preview).not.toContainText("synthetic-broker-password");
-  await expect(drawer.getByText(/→ 02:34:56/)).toBeVisible();
-  await drawer.getByRole("button",{name:"保存草稿",exact:true}).click();
+  await drawer.getByRole("button",{name:"仅暂存",exact:true}).click();
   await expect.poll(()=>requests.length).toBe(1);
   expect(requests[0].params.yaml_text).toContain("synthetic-broker-password");
   expect(requests[0].headers["x-tds-config-risk-ack"]).toBeUndefined();
-  await expect(drawer.getByText(/草稿版本：6/)).toBeVisible();
-  await drawer.getByText("可视化表单",{exact:true}).click();
+  await expect(drawer.getByText("正在编辑已暂存修改")).toBeVisible();
+  await drawer.getByText("参数配置",{exact:true}).click();
+  await expect(field).toHaveValue("02:34:56");
+});
+
+test("one confirmation saves and pushes a customer draft with L2 acknowledgement", async ({ page }) => {
+  const { drawer, requests } = await openEditor(page, "CUSTOMER_ADMIN");
   await drawer.getByRole("tab",{name:"主动防御与策略"}).click();
   await drawer.getByRole("switch",{name:"containment.auto_block.enabled",exact:true}).click();
-  await drawer.getByRole("button",{name:"保存草稿",exact:true}).click();
-  const dialog=page.getByRole("dialog",{name:"保存高危配置草稿？"});
+  await drawer.getByRole("button",{name:"保存并下发",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"保存并下发配置？"});
   await expect(dialog.getByText("L2 主动防御风险")).toBeVisible();
   await expect(dialog.getByRole("button",{name:"确认高危修改"})).toHaveClass(/ant-btn-dangerous/);
-  expect(requests).toHaveLength(1);
+  expect(requests).toHaveLength(0);
   await dialog.getByRole("button",{name:"确认高危修改"}).click();
   await expect.poll(()=>requests.length).toBe(2);
-  expect(requests[1].headers["x-tds-config-risk-ack"]).toBe("true");
-  expect(requests[1].params).not.toHaveProperty("riskAck");
+  expect(requests.map(request => request.action)).toEqual(["config.draft", "config.push"]);
+  expect(requests[1].params).toEqual({ revision_id: 6 });
+  for (const request of requests) {
+    expect(request.headers["x-tds-config-risk-ack"]).toBe("true");
+    expect(request.params).not.toHaveProperty("riskAck");
+  }
 });
 
 test("super-admin unlocks L1 for one device and confirms with the device ID suffix", async ({page}) => {
@@ -174,8 +227,10 @@ test("super-admin unlocks L1 for one device and confirms with the device ID suff
   await drawer.getByRole("switch",{name:"解锁 L1 单机高危编辑"}).click();
   await interval.fill("47");
   await interval.press("Tab");
-  await drawer.getByRole("button",{name:"保存草稿",exact:true}).click();
-  const dialog=page.getByRole("dialog",{name:"保存高危配置草稿？"});
+  await drawer.getByRole("tab",{name:"主动防御与策略"}).click();
+  await drawer.getByRole("switch",{name:"containment.auto_block.enabled",exact:true}).click();
+  await drawer.getByRole("button",{name:"保存并下发",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"保存并下发配置？"});
   const submit=dialog.getByRole("button",{name:"确认断联级修改"});
   await expect(submit).toBeDisabled();
   await dialog.getByRole("checkbox").check();
@@ -184,9 +239,14 @@ test("super-admin unlocks L1 for one device and confirms with the device ID suff
   const suffix=/^ {2}device_id:\s*['"]?([a-z0-9]+)/im.exec(baseline)![1].slice(-4).toUpperCase();
   await dialog.getByLabel("设备 ID 后 4 位").fill(suffix);
   await submit.click();
-  await expect.poll(()=>requests.length).toBe(1);
-  expect(requests[0].headers["x-tds-config-l1-confirm"]).toBe(suffix);
+  await expect.poll(()=>requests.length).toBe(2);
+  expect(requests.map(request => request.action)).toEqual(["config.draft", "config.push"]);
   expect(requests[0].params.yaml_text).toContain("keepalive_sec: 47");
-  expect(requests[0].params).not.toHaveProperty("l1Confirm");
+  expect(requests[1].params).toEqual({ revision_id: 6 });
+  for (const request of requests) {
+    expect(request.headers["x-tds-config-l1-confirm"]).toBe(suffix);
+    expect(request.headers["x-tds-config-risk-ack"]).toBe("true");
+    expect(request.params).not.toHaveProperty("l1Confirm");
+  }
 });
 

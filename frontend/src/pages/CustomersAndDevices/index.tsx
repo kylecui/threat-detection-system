@@ -59,6 +59,7 @@ import TableCellText from "@/components/TableCellText";
 import { useResponsiveScrollX } from "@/components/tableScroll";
 import { PRO_TABLE_SEARCH } from "@/components/proTableConfig";
 import { useProTableToolbar } from "@/components/useProTableToolbar";
+import { drawerPopupZIndex } from "@/theme/appTheme";
 
 const { Text } = Typography;
 
@@ -1323,7 +1324,8 @@ export const DevicesTab = () => {
           onClose={() => setTelemetryDevice(null)}
         />
       )}
-      <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)}
+      {/* Give Ant Design's child popups the same layer as the themed drawer. */}
+      <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)} zIndex={drawerPopupZIndex}
         extra={<TimezoneSwitcher withinOverlay />} width="min(960px, 100vw)" destroyOnClose onClose={() => setControlDevice(null)}>
         {controlDevice && customerId && <DeviceControlPanel key={`${customerId}:${controlDevice.devSerial}`} customerId={customerId} devSerial={controlDevice.devSerial} />}
       </Drawer>

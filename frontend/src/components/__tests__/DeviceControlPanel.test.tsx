@@ -128,14 +128,19 @@ describe("device control execution feedback", () => {
     (await screen.findByText(label, { selector: "button span" })).closest(
       "button",
     )!;
+  const openActions = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: /更多操作/ }));
+    return within(await screen.findByRole("menu"));
+  };
 
   it("submits capabilities with a Web Crypto UUID when HTTP has no randomUUID", async () => {
     const getRandomValues = stubHttpCrypto();
     vi.mocked(deviceControl.history).mockResolvedValue([]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
-    const button = await confirmButton("读取授权能力");
-    await waitFor(() => expect(button).toBeEnabled());
-    await act(async () => fireEvent.click(button));
+    const menu = await openActions();
+    const item = menu.getByRole("menuitem", { name: "读取授权能力" });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    await act(async () => fireEvent.click(item));
     expect(getRandomValues).toHaveBeenCalledWith(expect.any(Uint8Array));
     expect(deviceControl.submit).toHaveBeenCalledWith(
       "customer-a",
@@ -144,7 +149,7 @@ describe("device control execution feedback", () => {
       {},
       expect.stringMatching(uuid4),
     );
-    expect(button).toBeEnabled();
+    expect(screen.getByRole("button", { name: /刷新设备/ })).toBeEnabled();
   });
 
   it("clears busy and allows another click after synchronous UUID generation failure", async () => {
@@ -154,14 +159,14 @@ describe("device control execution feedback", () => {
     });
     vi.mocked(deviceControl.history).mockResolvedValue([]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
-    const button = await confirmButton("读取授权能力");
-    await waitFor(() => expect(button).toBeEnabled());
-    await act(async () => fireEvent.click(button));
+    let menu = await openActions();
+    await act(async () => fireEvent.click(menu.getByRole("menuitem", { name: "读取授权能力" })));
     expect(screen.getByText(/本次请求未确认/)).toBeInTheDocument();
     expect(deviceControl.submit).not.toHaveBeenCalled();
-    expect(button).toBeEnabled();
+    expect(screen.getByRole("button", { name: /刷新设备/ })).toBeEnabled();
 
-    await act(async () => fireEvent.click(button));
+    menu = await openActions();
+    await act(async () => fireEvent.click(menu.getByRole("menuitem", { name: "读取授权能力" })));
     expect(deviceControl.submit).toHaveBeenCalledWith(
       "customer-a",
       "SERIAL-A",
@@ -169,7 +174,7 @@ describe("device control execution feedback", () => {
       {},
       expect.stringMatching(uuid4),
     );
-    expect(button).toBeEnabled();
+    expect(screen.getByRole("button", { name: /刷新设备/ })).toBeEnabled();
   });
 
   it("still formats a UUID v4 without either Web Crypto generator", () => {
@@ -437,7 +442,7 @@ describe("device control execution feedback", () => {
     await screen.findByText("控制连接已就绪");
     expect(await confirmButton("发起对账")).toBeDisabled();
 
-    const refresh = () => fireEvent.click(screen.getByText("刷新结果"));
+    const refresh = () => fireEvent.click(screen.getByText("刷新设备"));
     vi.mocked(deviceControl.history).mockResolvedValue([configState(), cap]);
     refresh();
     const editor = await prefixInput();
@@ -474,7 +479,7 @@ describe("device control execution feedback", () => {
       expect.any(String),
     );
     await waitFor(() => expect(editor).toHaveValue("aa:bb:dd"));
-    expect(screen.getByText(/编辑基线：6/)).toBeInTheDocument();
+    expect(screen.getByText("当前显示设备生效配置")).toBeInTheDocument();
 
     fireEvent.change(editor, { target: { value: "aa:bb:ee" } });
     const reviewed = configState(
@@ -499,11 +504,11 @@ describe("device control execution feedback", () => {
       ),
     ).toMatchObject({ expected_base_token: "c".repeat(64) });
     expect(editor).toHaveValue("aa:bb:ee");
-    expect(screen.getByText(/编辑基线：6/)).toBeInTheDocument();
+    expect(screen.getByText("有未保存的配置修改")).toBeInTheDocument();
     fireEvent.click(
       within(reviewDialog).getByText(/取\s*消/, { selector: "button span" }),
     );
-    fireEvent.click(await confirmButton("保存草稿"));
+    fireEvent.click(await confirmButton("仅暂存"));
     expect(deviceControl.submit).toHaveBeenLastCalledWith(
       "customer-a",
       "SERIAL-A",
@@ -647,7 +652,7 @@ describe("device control execution feedback", () => {
     expect(screen.getByText("2026-12-21 15:00:00")).toBeInTheDocument();
     expect(await prefixInput()).toBe(editor);
     expect(editor).toHaveValue("aa:bb:ee");
-    fireEvent.click(screen.getByText("刷新结果"));
+    fireEvent.click(screen.getByText("刷新设备"));
     await waitFor(() => expect(deviceControl.history).toHaveBeenCalledTimes(2));
     expect(editor).toHaveValue("aa:bb:ee");
   });
@@ -656,8 +661,84 @@ describe("device control execution feedback", () => {
     vi.mocked(deviceControl.history).mockResolvedValue([]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
     await screen.findByText("控制连接已就绪");
-    expect(screen.getByText("保存草稿").closest("button")).toBeDisabled();
-    expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
+    expect(screen.getByText("检查配置").closest("button")).toBeDisabled();
+    expect(screen.getByText("仅暂存").closest("button")).toBeDisabled();
+    expect(screen.getByText("保存并下发").closest("button")).toBeDisabled();
+  });
+
+  it.each(["firmware", "firmwareVersion"])("shows %s as the firmware version and groups device actions", async (key) => {
+    vi.mocked(deviceControl.history).mockResolvedValue([
+      capabilities("config.read", "device.status"),
+      { requestId: "status", action: "device.status", phase: "completed", result: { result: { [key]: "1.3.0-beta.47" } } },
+    ]);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    expect(await screen.findByText("固件版本")).toBeVisible();
+    expect(screen.getByText("1.3.0-beta.47")).toBeVisible();
+    const menu = await openActions();
+    expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+      "同步设备配置", "同步设备状态", "读取授权能力", "读取锁状态",
+    ]);
+    expect(menu.getByRole("menuitem", { name: "读取锁状态" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(menu.getByRole("menuitem", { name: "同步设备配置" }));
+    expect(deviceControl.submit).toHaveBeenCalledWith("customer-a", "SERIAL-A", "config.read", {}, expect.any(String));
+  });
+
+  it("waits for the confirmed draft request to complete before pushing its revision", async () => {
+    const records = [configState(), capabilities("config.validate", "config.draft", "config.push")];
+    const changed = baseYaml("aa:bb:dd");
+    const accepted = { action: "config.draft", requestId: "new-draft", phase: "broker_acked" };
+    const completed = { ...accepted, phase: "completed", result: { result: { id: 8, baseToken, yamlText: changed } } };
+    vi.mocked(deviceControl.history).mockResolvedValue(records);
+    vi.mocked(deviceControl.submit)
+      .mockResolvedValueOnce(accepted)
+      .mockResolvedValueOnce({ requestId: "push", action: "config.push", phase: "broker_acked" });
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    const editor = await prefixInput();
+    expect(await confirmButton("检查配置")).toBeEnabled();
+    fireEvent.change(editor, { target: { value: "aa:bb:dd" } });
+    const saveAndPush = await confirmButton("保存并下发");
+    fireEvent.click(saveAndPush);
+    const dialog = await modalByTitle("保存并下发配置？");
+    expect(deviceControl.submit).not.toHaveBeenCalled();
+    vi.mocked(deviceControl.history).mockResolvedValue([
+      accepted, { ...completed, requestId: "other-draft" }, ...records,
+    ]);
+    fireEvent.click(within(dialog).getByText(/^确\s*认$/, { selector: "button span" }));
+    await waitFor(() => expect(deviceControl.history).toHaveBeenCalledTimes(2));
+    expect(deviceControl.submit).toHaveBeenCalledExactlyOnceWith(
+      "customer-a", "SERIAL-A", "config.draft",
+      { yaml_text: changed, expected_revision: 5, expected_base_token: baseToken }, expect.any(String),
+    );
+    expect(saveAndPush).toBeDisabled();
+    vi.mocked(deviceControl.history).mockResolvedValue([completed, ...records]);
+    await waitFor(() => expect(deviceControl.submit).toHaveBeenLastCalledWith(
+      "customer-a", "SERIAL-A", "config.push", { revision_id: 8 }, expect.any(String),
+    ), { timeout: 3000 });
+    expect(deviceControl.submit).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText("正在编辑已暂存修改")).toBeVisible();
+  });
+
+  it.each([
+    ["rejected", "暂存配置失败"],
+    ["timed_out", "暂存配置超时"],
+    ["completed", "暂存结果无法读取"],
+    ["request-error", "暂存配置请求未确认"],
+  ])("stops save-and-push when the draft result is %s", async (phase, message) => {
+    const records = [configState(), capabilities("config.draft", "config.push")];
+    const accepted = { requestId: "draft", action: "config.draft", phase: "broker_acked" };
+    vi.mocked(deviceControl.history).mockResolvedValue(records);
+    if (phase === "request-error") vi.mocked(deviceControl.submit).mockRejectedValueOnce(new Error());
+    else vi.mocked(deviceControl.submit).mockResolvedValueOnce(accepted);
+    render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    const editor = await prefixInput();
+    fireEvent.change(editor, { target: { value: "aa:bb:dd" } });
+    fireEvent.click(await confirmButton("保存并下发"));
+    vi.mocked(deviceControl.history).mockResolvedValue([{ ...accepted, phase }, ...records]);
+    const dialog = await modalByTitle("保存并下发配置？");
+    fireEvent.click(within(dialog).getByText(/^确\s*认$/, { selector: "button span" }));
+    expect(await screen.findByText(new RegExp(message))).toBeVisible();
+    expect(vi.mocked(deviceControl.submit).mock.calls.map(call => call[2])).toEqual(["config.draft"]);
+    expect(editor).toHaveValue("aa:bb:dd");
   });
 
   it("opens on the device report and only checks the stale draft after switching to it", async () => {
@@ -669,20 +750,25 @@ describe("device control execution feedback", () => {
     vi.mocked(deviceControl.history).mockResolvedValue([state, capabilities("config.draft", "config.push")]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
 
-    expect(await screen.findByText("存在已保存草稿 #5，可点击「编辑草稿」查看")).toBeInTheDocument();
+    expect(await screen.findByText("当前显示设备生效配置")).toBeInTheDocument();
+    expect(await confirmButton("已暂存修改")).toBeEnabled();
+    expect(screen.queryByText("已确认配置", { selector: "button span" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("历史与恢复"));
+    expect(await confirmButton("已确认配置")).toBeEnabled();
     expect(screen.queryByText("配置预检未通过")).not.toBeInTheDocument();
-    expect(screen.getByText("保存草稿").closest("button")).toBeEnabled();
-    expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
+    expect(screen.getByText("仅暂存").closest("button")).toBeEnabled();
+    expect(screen.getByText("保存并下发").closest("button")).toBeEnabled();
 
-    fireEvent.click(screen.getByText("编辑草稿", { selector: "button span" }));
+    fireEvent.click(screen.getByText("已暂存修改", { selector: "button span" }));
     expect(await screen.findByText("配置预检未通过")).toBeInTheDocument();
     expect(screen.getByText(/^threats\.steering\.disposals ·/)).toBeInTheDocument();
-    expect(screen.getByText(/草稿版本：5/)).toBeInTheDocument();
-    expect(screen.getByText("保存草稿").closest("button")).toBeDisabled();
+    expect(screen.getByText("正在编辑已暂存修改")).toBeInTheDocument();
+    expect(screen.getByText("仅暂存").closest("button")).toBeDisabled();
+    expect(screen.getByText("保存并下发").closest("button")).toBeDisabled();
 
-    fireEvent.click(screen.getByText("设备报告", { selector: "button span" }));
+    fireEvent.click(screen.getByText("当前生效配置", { selector: "button span" }));
     expect(screen.queryByText("配置预检未通过")).not.toBeInTheDocument();
-    expect(screen.getByText("保存草稿").closest("button")).toBeEnabled();
+    expect(screen.getByText("仅暂存").closest("button")).toBeEnabled();
   });
 
   it("only warns for the latest terminal result for each action", async () => {
@@ -707,7 +793,7 @@ describe("device control execution feedback", () => {
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
 
     vi.mocked(deviceControl.history).mockResolvedValue([pendingStatus, brokenStatus, status, diagnostics, configRead]);
-    fireEvent.click(screen.getByText("刷新结果"));
+    fireEvent.click(screen.getByText("刷新设备"));
     expect(await screen.findByText(warning)).toBeInTheDocument();
   });
 
@@ -730,8 +816,9 @@ describe("device control execution feedback", () => {
         ["max_ratio", "子网占比（%）"], ["warmup_mode", "预热模式"],
       ]) {
         const input = within(section).getByLabelText(`${path}.${field}`, { exact: true, selector: "button,input" });
-        expect(input.closest("label")).toHaveAttribute("title", `${path}.${field}`);
-        expect(input.closest("label")).toHaveTextContent(label);
+        const fieldWrapper = input.closest(".tds-base-yaml__field");
+        expect(fieldWrapper).toHaveAttribute("title", `${path}.${field}`);
+        expect(fieldWrapper).toHaveTextContent(label);
       }
     }
     expect(baseYamlSchema.fields
@@ -760,9 +847,11 @@ describe("device control execution feedback", () => {
         result: { result: { actions: ["device.status"] } },
       },
     ]);
-    fireEvent.click(screen.getByText("刷新结果"));
+    fireEvent.click(screen.getByText("刷新设备"));
+    expect(await screen.findByText("控制连接已就绪")).toBeInTheDocument();
+    const menu = await openActions();
     await waitFor(() =>
-      expect(screen.getByText("设备状态").closest("button")).toBeEnabled(),
+      expect(menu.getByRole("menuitem", { name: "同步设备状态" })).not.toHaveAttribute("aria-disabled", "true"),
     );
     expect(
       screen.queryByText("结果读取异常，可查询原任务。编辑内容已保留。"),
@@ -803,7 +892,7 @@ describe("device control execution feedback", () => {
     const editor = await prefixInput();
     await waitFor(() => expect(editor).toHaveValue("aa:bb:cc"));
     fireEvent.change(editor, { target: { value: "aa:bb:dd" } });
-    fireEvent.click(screen.getByText("保存草稿"));
+    fireEvent.click(screen.getByText("仅暂存"));
     await waitFor(() =>
       expect(deviceControl.submit).toHaveBeenCalledWith(
         "customer-a",
@@ -838,14 +927,11 @@ describe("device control execution feedback", () => {
       action: "config.draft",
       phase: "broker_acked",
     });
-    await waitFor(() =>
-      expect(screen.getByText(/草稿版本：6/)).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByText("保存并下发").closest("button")).toBeEnabled());
+    expect(screen.getByText("有未保存的配置修改")).toBeInTheDocument();
     expect(editor).toHaveValue("aa:bb:ee");
-    expect(screen.getByText("下发草稿").closest("button")).toBeDisabled();
-    expect(
-      screen.getByText("仍有未保存编辑；已保存的旧草稿不会包含这些输入。"),
-    ).toBeInTheDocument();
+    fireEvent.click(await confirmButton("已暂存修改"));
+    expect(editor).toHaveValue("aa:bb:dd");
   });
 
   it("ignores a late read from a different device context", async () => {
@@ -907,25 +993,51 @@ describe("device control execution feedback", () => {
     // Count rendered tab controls without asking jsdom to calculate their visibility.
     const tabList = within(await within(container).findByRole("tablist", { hidden: true }));
     const tabSelector = { selector: '[role="tab"]' };
-    expect(tabList.getAllByRole("tab", { hidden: true })).toHaveLength(6);
+    const superAdmin = role === "SUPER_ADMIN";
+    expect(tabList.getAllByRole("tab", { hidden: true })).toHaveLength(superAdmin ? 6 : 4);
     expect(tabList.getByText("哨兵与防护名单", tabSelector)).toBeInTheDocument();
     expect(screen.queryByLabelText("完整YAML配置")).toBeNull();
-    fireEvent.click(tabList.getByText("eBPF 模块与系统基线", tabSelector));
-    fireEvent.click(screen.getByText("L1 系统 / 网口 / 通道高危区"));
-    const value = screen.getByLabelText("mqtt_sub.keepalive_sec");
-    expect(value).toBeDisabled();
-    const unlockLabel = "解锁 L1 单机高危编辑";
-    const switchSelector = { selector: '[role="switch"]' };
-    if (role === "SUPER_ADMIN") {
-      fireEvent.click(screen.getByLabelText(unlockLabel, switchSelector));
+    fireEvent.click(tabList.getByText("主动防御与策略", tabSelector));
+    for (const path of ["containment.audit_enabled", "containment.audit_immutable"]) {
+      const audit = screen.getByLabelText(path);
+      if (superAdmin) expect(audit).toBeEnabled();
+      else expect(audit).toBeDisabled();
+    }
+    expect(screen.getByText("旁路模式下 drop 策略仅暂存记录，不执行内联丢包。")).toBeInTheDocument();
+    if (superAdmin) {
+      fireEvent.click(tabList.getByText("eBPF 模块与系统基线", tabSelector));
+      fireEvent.click(screen.getByText("L1 系统 / 网口 / 通道高危区"));
+      const value = screen.getByLabelText("mqtt_sub.keepalive_sec");
+      expect(value).toBeDisabled();
+      fireEvent.click(screen.getByLabelText("解锁 L1 单机高危编辑", { selector: '[role="switch"]' }));
       expect(value).toBeEnabled();
     } else {
-      expect(screen.queryByLabelText(unlockLabel, switchSelector)).toBeNull();
+      expect(tabList.queryByText("发现与网络作用域", tabSelector)).toBeNull();
+      expect(tabList.queryByText("eBPF 模块与系统基线", tabSelector)).toBeNull();
+      expect(screen.queryByLabelText("arp_spoof.enabled")).toBeNull();
+      expect(screen.queryByLabelText("block.max_concurrent")).toBeNull();
     }
-    fireEvent.click(screen.getByText("只读 YAML 与变更 Diff"));
-    const preview = screen.getByLabelText("脱敏只读 YAML");
+    expect(screen.getByText("参数配置")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("变更预览"));
+    expect(screen.getByText("无配置差异")).toBeVisible();
+    expect(screen.queryByLabelText("脱敏只读配置")).toBeNull();
+    fireEvent.click(screen.getByText("查看脱敏配置原文（只读）"));
+    const preview = screen.getByLabelText("脱敏只读配置");
     expect(preview).toHaveTextContent("••••••••");
     expect(preview).not.toHaveTextContent("synthetic-broker-password");
+  });
+
+  it.each(["CUSTOMER_ADMIN", "SUPER_ADMIN"])("shows the permitted system log levels for %s", async (role) => {
+    access.role = role;
+    vi.mocked(deviceControl.history).mockResolvedValue([configState("config.read", 5, baseToken, beta45)]);
+    const { container } = render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A" />);
+    const tab = await within(container).findByText(role === "SUPER_ADMIN" ? "日志、采集与存储" : "日志与存储", { selector: '[role="tab"]' });
+    fireEvent.click(tab);
+    const input = screen.getByLabelText("system.log_level", { selector: "input" });
+    fireEvent.mouseDown(input.closest(".ant-select-selector")!);
+    const popup = document.querySelector(".ant-select-dropdown")!;
+    const options = [...popup.querySelectorAll(".ant-select-item-option-content")].map(item => item.textContent);
+    expect(options).toEqual(role === "SUPER_ADMIN" ? ["trace", "debug", "info", "warn", "error"] : ["info", "warn", "error"]);
   });
 
   it("requires high-risk acknowledgement before saving and keeps it separate from YAML", async () => {
@@ -935,11 +1047,11 @@ describe("device control execution feedback", () => {
     read.result!.result!.draft={id:5,yamlText:unsafe};
     vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.draft"),read]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
-    fireEvent.click(await confirmButton("编辑草稿"));
-    const save=await confirmButton("保存草稿");
+    fireEvent.click(await confirmButton("已暂存修改"));
+    const save=await confirmButton("仅暂存");
     await waitFor(()=>expect(save).toBeEnabled());
     fireEvent.click(save);
-    const dialog=await screen.findByRole("dialog",{name:"保存高危配置草稿？"});
+    const dialog=await screen.findByRole("dialog",{name:"暂存高危配置？"});
     expect(within(dialog).getByText("L2 主动防御风险")).toBeInTheDocument();
     expect(deviceControl.submit).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button",{name:"确认高危修改"}));
@@ -953,11 +1065,11 @@ describe("device control execution feedback", () => {
     read.result!.result!.draft={id:5,yamlText:changed};
     vi.mocked(deviceControl.history).mockResolvedValue([capabilities("config.push"),read]);
     render(<DeviceControlPanel customerId="customer-a" devSerial="SERIAL-A"/>);
-    fireEvent.click(await confirmButton("编辑草稿"));
-    const button=await confirmButton("下发草稿");
+    fireEvent.click(await confirmButton("已暂存修改"));
+    const button=await confirmButton("保存并下发");
     await waitFor(()=>expect(button).toBeEnabled());
     fireEvent.click(button);
-    const dialog=await screen.findByRole("dialog",{name:/下发已保存草稿/});
+    const dialog=await screen.findByRole("dialog",{name:"下发已暂存修改？"});
     const confirm=within(dialog).getByRole("button",{name:"确认断联级修改"});
     expect(confirm).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("checkbox"));
@@ -975,7 +1087,7 @@ describe("device control execution feedback", () => {
     const close = vi.fn();
     const save = vi.fn().mockResolvedValue(undefined);
     const push = vi.fn().mockResolvedValue(undefined);
-    const draft = { title: "保存高危配置草稿？", report, suffix: "47e2", submit: save };
+    const draft = { title: "暂存高危配置？", report, suffix: "47e2", submit: save };
     const view = render(<ConfigRiskDialog job={draft} close={close} current />);
 
     const first = within(await modalByTitle(draft.title));
@@ -987,7 +1099,7 @@ describe("device control execution feedback", () => {
     fireEvent.click(first.getByText(confirmLabel, confirmSelector));
     expect(save).toHaveBeenCalledWith({ l1Confirm: "47E2" });
 
-    const next = { ...draft, title: "下发已保存草稿 #5？", submit: push };
+    const next = { ...draft, title: "下发已暂存修改？", submit: push };
     view.rerender(<ConfigRiskDialog job={next} close={close} current />);
 
     const second = within(await modalByTitle(next.title));

@@ -270,7 +270,13 @@ export interface GuardReport {
   l2: boolean;
 }
 
-export function inspectBaseYaml(observed: string, candidate: string, config: Obj, diagnostics: Obj): GuardReport {
+export function requiresSuperAdmin(path: string, value?: unknown): boolean {
+  return /^(arp_spoof|block)(\.|$)/.test(path)
+    || path === "containment.audit_enabled" || path === "containment.audit_immutable"
+    || path === "system.log_level" && (value === "debug" || value === "trace");
+}
+
+export function inspectBaseYaml(observed: string, candidate: string, config: Obj, diagnostics: Obj, superAdmin = false): GuardReport {
   const result: GuardReport = {errors:[], changes:[], frozen:[], candidate:{}, l1:false,l2:false};
   try {
     const before = parseBaseYaml(observed,true).data;
@@ -294,6 +300,15 @@ export function inspectBaseYaml(observed: string, candidate: string, config: Obj
     const compare = (a: unknown,b: unknown,path: Path) => {
       if (same(a,b)) return;
       const key=pattern(path), label=pathLabel(path), rule=lookup.get(key);
+      if (!superAdmin && requiresSuperAdmin(key, b)) {
+        const beforeObject = object(a);
+        const afterObject = object(b);
+        if (a === beforeObject && b === afterObject) {
+          const members = new Set([...Object.keys(beforeObject), ...Object.keys(afterObject)]);
+          for (const name of members) compare(beforeObject[name], afterObject[name], [...path, name]);
+        } else warn(label,"仅超级管理员可修改");
+        return;
+      }
       if (schema.retired.includes(key)) { result.changes.push({path:label,before:a,after:b}); return; }
       if (protectedPath(key)) { warn(label,"该字段必须保留设备原值"); return; }
       if (key === BACKENDS) {
@@ -410,9 +425,9 @@ function validateRelations(doc: Obj, warn: (path:string,message:string)=>void) {
   }
 }
 
-export function editablePath(rule: Field, path: Path, data: Obj, report: GuardReport, superUnlocked: boolean, readonly: boolean, pro: boolean) {
+export function editablePath(rule: Field, path: Path, data: Obj, report: GuardReport, superAdmin: boolean, unlocked: boolean, readonly: boolean, pro: boolean) {
   const parts=pathLabel(path);
-  return !readonly && (rule.risk!==1 || superUnlocked) && !isFrozen(path,report.frozen)
+  return !readonly && (superAdmin || !requiresSuperAdmin(parts)) && (rule.risk!==1 || superAdmin && unlocked) && !isFrozen(path,report.frozen)
     && !(pro && rule.group===2)
     && !(parts.startsWith(BACKENDS+".") && at(data,parts.split(".").slice(0,4).join(".")+".builtin")===true);
 }

@@ -59,6 +59,34 @@ describe("beta.45 guarded YAML", () => {
     expect(inspect(patch(["guards","dhcp_exceptions"],[]))).toMatchObject({l2:true,errors:[]});
   });
 
+  it.each([
+    ["arp_spoof.enabled", true, true],
+    ["block.max_concurrent", 33, false],
+    ["containment.audit_enabled", false, true],
+    ["containment.audit_immutable", false, true],
+    ["system.log_level", "debug", false],
+    ["system.log_level", "trace", false],
+  ] as const)("restricts %s=%s to super admins", (path, value, l2) => {
+    const candidate = patch(path.split("."), value);
+    expect(candidate).not.toBe(fixture);
+    expect(inspect(candidate).errors).toContain(path + " · 仅超级管理员可修改");
+    expect(inspectBaseYaml(fixture, candidate, {}, {}, true)).toMatchObject({ errors: [], l2 });
+    expect(inspectBaseYaml(candidate, candidate, {}, {}).errors).toEqual([]);
+  });
+
+  it("allows customers to switch to warn, rotate monthly, and change static guard yield", () => {
+    const observed = patch(["storage", "rotate"], "off");
+    const changes: [string, string | boolean][] = [
+      ["system.log_level", "warn"],
+      ["storage.rotate", "monthly"],
+      ["threats.steering.static_guard_yield", false],
+    ];
+    const candidate = changes.reduce((text, [path, value]) => patchBaseYaml(text, path.split("."), value), observed);
+    const report = inspectBaseYaml(observed, candidate, {}, {});
+    expect(report).toMatchObject({ errors: [], l1: false, l2: false });
+    expect(report.changes.map(change => change.path).sort()).toEqual(changes.map(([path]) => path).sort());
+  });
+
   it("rejects changed credentials, invalid values, and lost sections; explicitly cleans retired keys", () => {
     expect(inspect(patch(["mqtt_sub","password"],"***")).errors).toContain("mqtt_sub.password · 该字段必须保留设备原值");
     expect(inspect(patch(["modules","conntrack","udp_timeout"],0)).errors).toContain("modules.conntrack.udp_timeout · 字段类型或取值超出范围");
