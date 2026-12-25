@@ -42,8 +42,8 @@ public class StatusEventPersistenceService {
             String devSerial = node.get("devSerial").asText();
             int sentryCount = node.has("sentryCount") ? node.get("sentryCount").asInt() : 0;
             int realHostCount = node.has("realHostCount") ? node.get("realHostCount").asInt() : 0;
-            long devStartTime = node.has("devStartTime") ? node.get("devStartTime").asLong() : 0;
-            long devEndTime = node.has("devEndTime") ? node.get("devEndTime").asLong() : 0;
+            Long devStartTime = node.hasNonNull("devStartTime") ? node.get("devStartTime").asLong() : null;
+            Long devEndTime = node.hasNonNull("devEndTime") ? node.get("devEndTime").asLong() : null;
 
             String customerId = customerMappingService.resolveCustomerId(devSerial);
 
@@ -52,7 +52,7 @@ public class StatusEventPersistenceService {
             Instant receivedAt = receivedText == null ? Instant.now() : Instant.parse(receivedText);
             Instant sentAt = sentText == null ? null : Instant.parse(sentText);
             repository.insertHeartbeat(devSerial.toUpperCase(Locale.ROOT), customerId, sentryCount, realHostCount,
-                    devStartTime != 0 ? devStartTime : null, devEndTime != 0 ? devEndTime : null,
+                    devStartTime, devEndTime,
                     node.path("heartbeatUid").asText(null), sentAt, receivedAt,
                     node.path("rawTime").asText(null), node.path("rawLog").asText(null));
 

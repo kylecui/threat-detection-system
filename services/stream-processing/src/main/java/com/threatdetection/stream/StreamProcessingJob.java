@@ -489,7 +489,7 @@ public class StreamProcessingJob {
     /**
      * 验证状态事件的有效性
      */
-    private static boolean isStatusEventValid(StatusEvent event) {
+    static boolean isStatusEventValid(StatusEvent event) {
         if (event == null) {
             return false;
         }
@@ -504,7 +504,7 @@ public class StreamProcessingJob {
             return false;
         }
         // 验证时间戳合理性
-        if (event.getDevStartTime() < 0 || (event.getDevEndTime() != -1 && event.getDevEndTime() < event.getDevStartTime())) {
+        if (event.getDevStartTime() < 0 || (event.getDevEndTime() != -1 && event.getDevEndTime() < 0)) {
             logger.warn("Dropping status event with invalid timestamps: devStartTime={}, devEndTime={}", 
                        event.getDevStartTime(), event.getDevEndTime());
             return false;
