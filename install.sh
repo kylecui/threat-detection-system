@@ -957,7 +957,7 @@ sync_release_tree() {
     if [[ "$INSTALL_MODE" != "fresh" ]]; then
       info "Overwriting the existing application tree with release $RELEASE_VERSION"
     fi
-    rsync -a --checksum --delete --exclude='.env' "$SRC_ROOT/" "$TARGET_DIR/"
+    rsync -a --no-times --checksum --delete --exclude='.env' "$SRC_ROOT/" "$TARGET_DIR/"
   else
     info "Running from the installed release tree; file synchronization is not required"
   fi

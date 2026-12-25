@@ -356,7 +356,7 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertIn(".env and Docker data volumes will be preserved", detection)
         self.assertNotIn("confirm ", detection)
         self.assertIn("Do not run --purge before an upgrade", installer)
-        self.assertIn("rsync -a --checksum --delete --exclude='.env'", sync)
+        self.assertIn("rsync -a --no-times --checksum --delete --exclude='.env'", sync)
         self.assertLess(sync.index("verify_installed_release content"), sync.index('install -m 600 "$PREPARED_ENV"'))
         self.assertLess(sync.index("verify_installed_release environment"), sync.index('"$TARGET_DIR/.installed_version"'))
         self.assertIn("verify_installed_release metadata", sync)

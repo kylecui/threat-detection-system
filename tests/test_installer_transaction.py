@@ -269,6 +269,25 @@ rsync() {
                 subprocess.run([RSYNC, "-a", "--checksum", str(source) + "/", str(target) + "/"], check=True)
                 self.assertEqual((target / "ordinary.txt").read_text(), "new-data\n")
 
+    def test_release_sync_refreshes_only_changed_file_mtime(self) -> None:
+        self.setup_upgrade()
+        source = self.source / "data/config.txt"
+        changed = self.target / "data/config.txt"
+        unchanged = self.target / "docker/docker-compose.yml"
+        os.utime(unchanged, (1234567890, 1234567890))
+        unchanged_mtime = unchanged.stat().st_mtime_ns
+
+        self.assertEqual(source.stat().st_size, changed.stat().st_size)
+        self.assertEqual(source.stat().st_mtime_ns, 0)
+        self.assertEqual(changed.stat().st_mtime_ns, 0)
+
+        result = self.run_shell("prepare_runtime_env\nprepare_rollback\nsync_release_tree\n")
+
+        self.assert_ok(result)
+        self.assertEqual(changed.read_bytes(), b"new-data\n")
+        self.assertGreater(changed.stat().st_mtime, 0)
+        self.assertEqual(unchanged.stat().st_mtime_ns, unchanged_mtime)
+
     def test_upgrade_reinstall_and_downgrade_converge_managed_content_and_preserve_env(self) -> None:
         for old in ("3.1.32", "3.1.38", "3.1.39", "3.1.99"):
             with self.subTest(old=old):
