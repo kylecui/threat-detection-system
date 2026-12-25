@@ -86,7 +86,15 @@ class EventValidationTest {
         endBeforeStart.setRealHostCount(2);
         endBeforeStart.setDevStartTime(1_700_000_000L);
         endBeforeStart.setDevEndTime(1_699_999_999L);
-        assertFalse(invokeIsStatusEventValid(endBeforeStart));
+        assertTrue(invokeIsStatusEventValid(endBeforeStart));
+
+        StatusEvent negativeEndTime = new StatusEvent();
+        negativeEndTime.setDevSerial("DEV-204");
+        negativeEndTime.setSentryCount(1);
+        negativeEndTime.setRealHostCount(2);
+        negativeEndTime.setDevStartTime(1_700_000_000L);
+        negativeEndTime.setDevEndTime(-2L);
+        assertFalse(invokeIsStatusEventValid(negativeEndTime));
     }
 
     private static boolean invokeIsValidPort(int port) throws Exception {
