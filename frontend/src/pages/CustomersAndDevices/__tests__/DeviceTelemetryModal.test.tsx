@@ -31,6 +31,7 @@ const device = {
 describe("Device heartbeat history", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -43,6 +44,11 @@ describe("Device heartbeat history", () => {
 
   it("loads heartbeat history first and marks silent modal refreshes as background", async () => {
     vi.useFakeTimers();
+    const matchMedia = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...matchMedia(query),
+      matches: query.startsWith("(min-width:"),
+    }));
     vi.mocked(customerService.getDevice).mockResolvedValue(device);
     vi.mocked(customerService.getDeviceHeartbeats).mockResolvedValue({
       content: [{ id: "v1:7", protocol: "V1", devSerial: device.devSerial, receivedAt }],
@@ -74,5 +80,8 @@ describe("Device heartbeat history", () => {
       fireEvent.click(screen.getByRole("tab", { name: "customersDevices.rawAttackEvents" }));
     });
     expect(customerService.getDeviceEvents).toHaveBeenCalledOnce();
+    const attackPanel = within(screen.getByRole("tabpanel", { name: "customersDevices.rawAttackEvents" }));
+    expect(attackPanel.getAllByRole("columnheader")).toHaveLength(6);
+    expect(Number.parseFloat(attackPanel.getByRole("table").style.width)).toBeLessThanOrEqual(912);
   });
 });

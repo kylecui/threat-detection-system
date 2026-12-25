@@ -213,14 +213,14 @@ export default function DeviceTelemetryModal({
     {
       title: t("common.time"),
       dataIndex: "eventTimestamp",
-      width: 180,
+      width: 168,
       ellipsis: true,
       render: (value?: string) => <DateTimeText value={value} />,
     },
     {
       title: "MAC",
       dataIndex: "attackMac",
-      width: 192,
+      width: 172,
       render: (value?: string) => (
         <NetworkIdentifier value={value} kind="mac" />
       ),
@@ -228,7 +228,7 @@ export default function DeviceTelemetryModal({
     {
       title: t("customersDevices.sourceIp"),
       dataIndex: "attackIp",
-      width: 140,
+      width: 134,
       ellipsis: true,
       render: (value?: string) => (
         <NetworkIdentifier value={value} kind="ip" />
@@ -237,7 +237,7 @@ export default function DeviceTelemetryModal({
     {
       title: t("customersDevices.targetIp"),
       dataIndex: "responseIp",
-      width: 140,
+      width: 134,
       ellipsis: true,
       render: (value?: string) => (
         <NetworkIdentifier value={value} kind="ip" />
@@ -246,7 +246,7 @@ export default function DeviceTelemetryModal({
     {
       title: t("customersDevices.targetPort"),
       dataIndex: "responsePort",
-      width: 96,
+      width: 84,
       align: "center",
       render: (value?: number) => (
         <NetworkIdentifier value={value} kind="port" />
@@ -255,7 +255,7 @@ export default function DeviceTelemetryModal({
     {
       title: t("customersDevices.receivedAt"),
       dataIndex: "receivedAt",
-      width: 180,
+      width: 168,
       ellipsis: true,
       responsive: ["lg"],
       render: (value?: string) => <DateTimeText value={value} />,
