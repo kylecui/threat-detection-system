@@ -108,6 +108,21 @@ class ShadowStats:
         }
 
 
+def _deserialize_payload(value: bytes | None) -> dict[str, object] | None:
+    if value is None:
+        return None
+    try:
+        payload = json.loads(value.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        logger.warning("Skipping malformed Kafka payload (%s)", type(exc).__name__)
+        return None
+
+    if not isinstance(payload, dict):
+        logger.warning("Skipping Kafka payload that is not a JSON object")
+        return None
+    return payload
+
+
 class MlDetectionConsumer:
     def __init__(
         self,
@@ -147,7 +162,7 @@ class MlDetectionConsumer:
             group_id=group_id,
             auto_offset_reset="earliest",
             enable_auto_commit=True,
-            value_deserializer=lambda value: json.loads(value.decode("utf-8")),
+            value_deserializer=_deserialize_payload,
         )
         self._running_task: Optional[asyncio.Task[None]] = None
         self._started = False
@@ -158,10 +173,11 @@ class MlDetectionConsumer:
         self._running_task = asyncio.create_task(self._consume_loop())
 
     async def stop(self) -> None:
-        if self._running_task:
-            self._running_task.cancel()
+        task = self._running_task
+        if task is not None:
+            task.cancel()
             try:
-                await self._running_task
+                await task
             except asyncio.CancelledError:
                 pass
         if self._started:
@@ -170,17 +186,31 @@ class MlDetectionConsumer:
 
     async def _consume_loop(self) -> None:
         msg_count = 0
-        async for message in self._consumer:
-            payload = message.value
-            msg_count += 1
-            if msg_count <= 5 or msg_count % 100 == 0:
-                logger.info(
-                    "Consumed message #%d from %s (offset=%d)",
-                    msg_count,
-                    message.topic,
-                    message.offset,
-                )
-            await self.process_message(payload)
+        try:
+            async for message in self._consumer:
+                msg_count += 1
+                if msg_count <= 5 or msg_count % 100 == 0:
+                    logger.info(
+                        "Consumed message #%d from %s (offset=%d)",
+                        msg_count,
+                        message.topic,
+                        message.offset,
+                    )
+                if message.value is None:
+                    continue
+                try:
+                    await self.process_message(message.value)
+                except Exception:
+                    logger.exception(
+                        "Failed to process Kafka message from %s (offset=%d)",
+                        message.topic,
+                        message.offset,
+                    )
+        except Exception:
+            logger.exception("Kafka consume loop stopped for topic %s", self.topic)
+        finally:
+            if self._running_task is asyncio.current_task():
+                self._running_task = None
 
     async def process_message(self, payload: dict[str, object]) -> None:
         try:
@@ -413,4 +443,8 @@ class MlDetectionConsumer:
 
     @property
     def connected(self) -> bool:
-        return self._started
+        return (
+            self._started
+            and self._running_task is not None
+            and not self._running_task.done()
+        )

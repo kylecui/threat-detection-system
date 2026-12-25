@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -60,6 +61,7 @@ public class ConfigAssignmentController {
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
     }
 
+    @Transactional
     @PutMapping("/{customerId}")
     public Mono<ResponseEntity<Map<String, Object>>> assign(
             @PathVariable String customerId,
@@ -78,13 +80,7 @@ public class ConfigAssignmentController {
                         providerId = ((Number) pidObj).longValue();
                     }
 
-                    String tireApiKeysStr = "{}";
-                    Object tireObj = body.get("tireApiKeys");
-                    if (tireObj instanceof Map) {
-                        tireApiKeysStr = toJson((Map<?, ?>) tireObj);
-                    } else if (tireObj instanceof String) {
-                        tireApiKeysStr = (String) tireObj;
-                    }
+                    Map<String, String> tireKeyUpdates = TireApiKeys.parseUpdates(body.get("tireApiKeys"));
 
                     Boolean lockLlm = body.get("lockLlm") instanceof Boolean
                             ? (Boolean) body.get("lockLlm") : false;
@@ -92,7 +88,6 @@ public class ConfigAssignmentController {
                             ? (Boolean) body.get("lockTire") : false;
 
                     final Long fProviderId = providerId;
-                    final Json fTireKeys = Json.of(tireApiKeysStr);
 
                     Mono<LlmProvider> providerCheck = fProviderId != null
                             ? providerRepository.findById(fProviderId)
@@ -111,17 +106,21 @@ public class ConfigAssignmentController {
                                                     "Cannot assign a provider outside your scope")));
                                 }
 
-                                return assignmentRepository.deleteByCustomerId(customerId)
-                                        .then(assignmentRepository.save(ConfigAssignment.builder()
+                                return assignmentRepository.findByCustomerIdForUpdate(customerId)
+                                        .defaultIfEmpty(ConfigAssignment.builder()
                                                 .customerId(customerId)
-                                                .llmProviderId(fProviderId)
-                                                .tireApiKeys(fTireKeys)
-                                                .lockLlm(lockLlm)
-                                                .lockTire(lockTire)
-                                                .assignedBy(caller.userId)
                                                 .createdAt(LocalDateTime.now())
-                                                .updatedAt(LocalDateTime.now())
-                                                .build()))
+                                                .build())
+                                        .flatMap(assignment -> {
+                                            Json keys = TireApiKeys.merge(assignment.getTireApiKeys(), tireKeyUpdates);
+                                            assignment.setTireApiKeys(keys);
+                                            assignment.setLlmProviderId(fProviderId);
+                                            assignment.setLockLlm(lockLlm);
+                                            assignment.setLockTire(lockTire);
+                                            assignment.setAssignedBy(caller.userId);
+                                            assignment.setUpdatedAt(LocalDateTime.now());
+                                            return assignmentRepository.save(assignment);
+                                        })
                                         .map(saved -> {
                                             log.info("Assigned config to customer {}: llm={}, lockLlm={}, lockTire={}, by user {}",
                                                     customerId, fProviderId, lockLlm, lockTire, caller.userId);
@@ -130,7 +129,7 @@ public class ConfigAssignmentController {
                                             result.put("llmProviderId", fProviderId);
                                             result.put("lockLlm", lockLlm);
                                             result.put("lockTire", lockTire);
-                                            result.put("hasTireApiKeys", !fTireKeys.asString().equals("{}"));
+                                            result.put("hasTireApiKeys", !saved.getTireApiKeys().asString().equals("{}"));
                                             result.put("status", "assigned");
                                             if (fProviderId != null && provider.getName() != null) {
                                                 result.put("providerName", provider.getName());
@@ -208,7 +207,7 @@ public class ConfigAssignmentController {
         result.put("lockLlm", a.getLockLlm() != null && a.getLockLlm());
         result.put("lockTire", a.getLockTire() != null && a.getLockTire());
         String keysStr = a.getTireApiKeys() != null ? a.getTireApiKeys().asString() : "{}";
-        result.put("tireApiKeys", maskTireApiKeys(keysStr));
+        result.put("tireApiKeys", TireApiKeys.mask(keysStr));
         result.put("hasTireApiKeys", a.getTireApiKeys() != null
                 && !keysStr.equals("{}") && !keysStr.isEmpty());
         result.put("assignedBy", a.getAssignedBy());
@@ -221,41 +220,6 @@ public class ConfigAssignmentController {
             result.put("providerEnabled", provider.getEnabled());
         }
         return result;
-    }
-
-    private Map<String, String> maskTireApiKeys(String json) {
-        Map<String, String> masked = new HashMap<>();
-        if (json == null || json.equals("{}") || json.isEmpty()) return masked;
-        try {
-            String content = json.trim();
-            if (content.startsWith("{") && content.endsWith("}")) {
-                content = content.substring(1, content.length() - 1);
-                for (String pair : content.split(",")) {
-                    String[] kv = pair.split(":", 2);
-                    if (kv.length == 2) {
-                        String key = kv[0].trim().replaceAll("\"", "");
-                        String val = kv[1].trim().replaceAll("\"", "");
-                        masked.put(key, val.isEmpty() ? "" : "••••••");
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Failed to parse tire_api_keys JSON: {}", e.getMessage());
-        }
-        return masked;
-    }
-
-    private String toJson(Map<?, ?> map) {
-        StringBuilder sb = new StringBuilder("{");
-        boolean first = true;
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (!first) sb.append(",");
-            sb.append("\"").append(entry.getKey()).append("\":\"")
-                    .append(entry.getValue() != null ? entry.getValue() : "").append("\"");
-            first = false;
-        }
-        sb.append("}");
-        return sb.toString();
     }
 
     private boolean canViewCustomer(CallerContext caller, String customerId) {

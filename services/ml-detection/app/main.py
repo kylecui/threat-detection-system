@@ -336,7 +336,7 @@ async def metrics() -> Response:
 
 @app.post("/api/v1/ml/detect", response_model=MlDetectionResult)
 async def detect(payload: AggregatedAttackData) -> MlDetectionResult:
-    return _run_inference_sync(payload)
+    return await asyncio.to_thread(_run_inference_sync, payload)
 
 
 @app.get("/api/v1/ml/models", response_model=List[ModelInfo])

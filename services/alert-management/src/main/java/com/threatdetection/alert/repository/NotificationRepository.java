@@ -6,6 +6,7 @@ import com.threatdetection.alert.model.NotificationStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -96,6 +97,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     /**
      * 删除旧的通知记录（用于清理）
      */
+    @Modifying
     @Query("DELETE FROM Notification n WHERE n.createdAt < :beforeDate")
     int deleteOldNotifications(@Param("beforeDate") LocalDateTime beforeDate);
 }

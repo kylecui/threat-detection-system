@@ -70,6 +70,17 @@ const TI_API_KEY_NAMES = [
   'VT_API_KEY',
 ] as const;
 
+const collectTireKeyUpdates = (values: Record<string, unknown>): Record<string, string> => {
+  const updates: Record<string, string> = {};
+  for (const key of TI_API_KEY_NAMES) {
+    const value = values[key];
+    if (typeof value === 'string' && value.trim() && value !== '••••••') {
+      updates[key] = value;
+    }
+  }
+  return updates;
+};
+
 const AIConfig = () => {
   const { t } = useTranslation();
   const [llmForm] = Form.useForm();
@@ -163,7 +174,7 @@ const AIConfig = () => {
         useOwnTire: ownConfig.useOwnTire ?? false,
       };
       TI_API_KEY_NAMES.forEach((key) => {
-        formValues[key] = ownConfig.tireApiKeys?.[key] || '';
+        formValues[key] = '';
       });
       userConfigForm.setFieldsValue(formValues);
     } catch {
@@ -390,9 +401,8 @@ const AIConfig = () => {
         lockLlm: detail.lockLlm ?? false,
         lockTire: detail.lockTire ?? false,
       });
-      TI_API_KEY_NAMES.forEach((key) => {
-        assignmentForm.setFieldValue(key, detail.tireApiKeys?.[key] || '');
-      });
+      TI_API_KEY_NAMES.forEach((key) => assignmentForm.setFieldValue(key, ''));
+      setEditingAssignment(detail);
     } catch {
       message.error(t('aiConfig.loadAssignmentDetailFailed'));
       return;
@@ -405,12 +415,7 @@ const AIConfig = () => {
     if (!modalMutation.begin()) return;
     try {
       const values = await assignmentForm.validateFields();
-      const tireApiKeys: Record<string, string> = {};
-      TI_API_KEY_NAMES.forEach((key) => {
-        if (values[key]) {
-          tireApiKeys[key] = values[key];
-        }
-      });
+      const tireApiKeys = collectTireKeyUpdates(values);
 
       await assignConfig(values.customerId, {
         llmProviderId: values.llmProviderId || null,
@@ -447,12 +452,7 @@ const AIConfig = () => {
   const handleUserConfigSubmit = async () => {
     try {
       const values = await userConfigForm.validateFields();
-      const tireApiKeys: Record<string, string> = {};
-      TI_API_KEY_NAMES.forEach((key) => {
-        if (values[key]) {
-          tireApiKeys[key] = values[key];
-        }
-      });
+      const tireApiKeys = collectTireKeyUpdates(values);
 
       setUserConfigSaving(true);
       await saveUserConfig({
@@ -469,6 +469,10 @@ const AIConfig = () => {
       setUserConfigSaving(false);
     }
   };
+
+  const tireKeyPlaceholder = (configured?: string) => configured
+    ? `${t('common.configured')} · ${t('common.keepEmptyToKeepValue')}`
+    : t('aiConfig.enterApiKey');
 
   const resolveSourceColor = (source?: string) => {
     if (source === 'admin_locked') return 'red';
@@ -868,7 +872,7 @@ const AIConfig = () => {
                   </Form.Item>
                   {TI_API_KEY_NAMES.map((key) => (
                     <Form.Item key={key} label={key} name={key}>
-                      <Input.Password placeholder={t('common.keepEmptyToKeepValue')} />
+                      <Input.Password placeholder={tireKeyPlaceholder(userConfig?.tireApiKeys?.[key])} />
                     </Form.Item>
                   ))}
                 </>
@@ -964,7 +968,7 @@ const AIConfig = () => {
           <Divider orientation="left">{t('aiConfig.threatIntelApiKeys')}</Divider>
           {TI_API_KEY_NAMES.map((key) => (
             <Form.Item key={key} label={key} name={key}>
-              <Input.Password placeholder={t('aiConfig.keepEmptyNoChange')} />
+              <Input.Password placeholder={tireKeyPlaceholder(editingAssignment?.tireApiKeys?.[key])} />
             </Form.Item>
           ))}
 

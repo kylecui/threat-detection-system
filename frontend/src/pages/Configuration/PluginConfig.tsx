@@ -166,7 +166,11 @@ const PluginConfig = () => {
     try {
       const values = await customPluginForm.validateFields();
       if (editingPlugin) {
-        await updateTirePlugin(editingPlugin.id, values as Partial<TireCustomPlugin>);
+        const payload: Partial<TireCustomPlugin> = { ...values };
+        if (!payload.apiKey?.trim()) {
+          delete payload.apiKey;
+        }
+        await updateTirePlugin(editingPlugin.id, payload);
         message.success(t('pluginConfig.customUpdated'));
       } else {
         await createTirePlugin(values as Partial<TireCustomPlugin>);

@@ -13,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -77,8 +78,10 @@ public class UserConfigController {
                                 result.put("lockTire", lockTire);
 
                                 result.put("llmProviderId", uc.getLlmProviderId());
+                                result.put("useOwnLlm", Boolean.TRUE.equals(uc.getUseOwnLlm()));
+                                result.put("useOwnTire", Boolean.TRUE.equals(uc.getUseOwnTire()));
                                 String ucKeysStr = uc.getTireApiKeys() != null ? uc.getTireApiKeys().asString() : "{}";
-                                result.put("tireApiKeys", maskTireApiKeys(ucKeysStr));
+                                result.put("tireApiKeys", TireApiKeys.mask(ucKeysStr));
                                 result.put("adminLlmProviderId", as.getLlmProviderId());
                                 String asKeysStr = as.getTireApiKeys() != null ? as.getTireApiKeys().asString() : "{}";
                                 result.put("adminHasTireApiKeys",
@@ -91,6 +94,7 @@ public class UserConfigController {
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
     }
 
+    @Transactional
     @PutMapping
     public Mono<ResponseEntity<Map<String, Object>>> saveMyConfig(
             @RequestBody Map<String, Object> body,
@@ -118,13 +122,7 @@ public class UserConfigController {
                             llmProviderId = ((Number) pidObj).longValue();
                         }
 
-                        String tireApiKeysJson = "{}";
-                        Object tireObj = body.get("tireApiKeys");
-                        if (tireObj instanceof Map) {
-                            tireApiKeysJson = toJson((Map<?, ?>) tireObj);
-                        } else if (tireObj instanceof String) {
-                            tireApiKeysJson = (String) tireObj;
-                        }
+                        Map<String, String> tireKeyUpdates = TireApiKeys.parseUpdates(body.get("tireApiKeys"));
 
                         Boolean useOwnLlm = body.get("useOwnLlm") instanceof Boolean
                                 ? (Boolean) body.get("useOwnLlm") : false;
@@ -136,14 +134,13 @@ public class UserConfigController {
                                     .body(Map.<String, Object>of("error",
                                             "Admin has locked LLM configuration. You cannot set your own LLM provider.")));
                         }
-                        if (lockTire && (!tireApiKeysJson.equals("{}") || Boolean.TRUE.equals(useOwnTire))) {
+                        if (lockTire && (!tireKeyUpdates.isEmpty() || Boolean.TRUE.equals(useOwnTire))) {
                             return Mono.just(ResponseEntity.badRequest()
                                     .body(Map.<String, Object>of("error",
                                             "Admin has locked TI API keys configuration. You cannot set your own TI keys.")));
                         }
 
                         final Long fProviderId = llmProviderId;
-                        final Json fTireKeys = Json.of(tireApiKeysJson);
 
                         Mono<Boolean> providerValid = fProviderId != null
                                 ? providerRepository.findById(fProviderId)
@@ -158,26 +155,19 @@ public class UserConfigController {
                                                 "LLM provider not found: " + fProviderId)));
                             }
 
-                            return userConfigRepository.findByUserId(caller.userId)
-                                    .flatMap(existing -> {
-                                        existing.setLlmProviderId(fProviderId);
-                                        existing.setTireApiKeys(fTireKeys);
-                                        existing.setUseOwnLlm(useOwnLlm);
-                                        existing.setUseOwnTire(useOwnTire);
-                                        existing.setUpdatedAt(LocalDateTime.now());
-                                        return userConfigRepository.save(existing);
+                            return userConfigRepository.findByUserIdForUpdate(caller.userId)
+                                    .defaultIfEmpty(UserConfig.builder()
+                                            .userId(caller.userId)
+                                            .createdAt(LocalDateTime.now())
+                                            .build())
+                                    .flatMap(config -> {
+                                        config.setLlmProviderId(fProviderId);
+                                        config.setTireApiKeys(TireApiKeys.merge(config.getTireApiKeys(), tireKeyUpdates));
+                                        config.setUseOwnLlm(useOwnLlm);
+                                        config.setUseOwnTire(useOwnTire);
+                                        config.setUpdatedAt(LocalDateTime.now());
+                                        return userConfigRepository.save(config);
                                     })
-                                    .switchIfEmpty(
-                                        userConfigRepository.save(UserConfig.builder()
-                                                .userId(caller.userId)
-                                                .llmProviderId(fProviderId)
-                                                .tireApiKeys(fTireKeys)
-                                                .useOwnLlm(useOwnLlm)
-                                                .useOwnTire(useOwnTire)
-                                                .createdAt(LocalDateTime.now())
-                                                .updatedAt(LocalDateTime.now())
-                                                .build())
-                                    )
                                     .map(saved -> {
                                         log.info("User {} saved own config: llm={}, useOwnLlm={}, useOwnTire={}",
                                                 caller.userId, fProviderId, useOwnLlm, useOwnTire);
@@ -186,7 +176,7 @@ public class UserConfigController {
                                         result.put("llmProviderId", fProviderId);
                                         result.put("useOwnLlm", useOwnLlm);
                                         result.put("useOwnTire", useOwnTire);
-                                        result.put("hasTireApiKeys", !fTireKeys.asString().equals("{}"));
+                                        result.put("hasTireApiKeys", !saved.getTireApiKeys().asString().equals("{}"));
                                         result.put("status", "saved");
                                         return ResponseEntity.ok(result);
                                     });
@@ -278,7 +268,7 @@ public class UserConfigController {
                                     tireSource = "system_default";
                                 }
                                 result.put("tireApiKeys", resolvedTireKeys != null
-                                        ? maskTireApiKeys(resolvedTireKeys) : Map.of());
+                                        ? TireApiKeys.mask(resolvedTireKeys) : Map.of());
                                 result.put("tireSource", tireSource);
 
                                 if (resolvedLlmProviderId != null) {
@@ -295,41 +285,6 @@ public class UserConfigController {
                 })
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
-    }
-
-    private Map<String, String> maskTireApiKeys(String json) {
-        Map<String, String> masked = new HashMap<>();
-        if (json == null || json.equals("{}") || json.isEmpty()) return masked;
-        try {
-            String content = json.trim();
-            if (content.startsWith("{") && content.endsWith("}")) {
-                content = content.substring(1, content.length() - 1);
-                for (String pair : content.split(",")) {
-                    String[] kv = pair.split(":", 2);
-                    if (kv.length == 2) {
-                        String key = kv[0].trim().replaceAll("\"", "");
-                        String val = kv[1].trim().replaceAll("\"", "");
-                        masked.put(key, val.isEmpty() ? "" : "••••••");
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Failed to parse tire_api_keys JSON: {}", e.getMessage());
-        }
-        return masked;
-    }
-
-    private String toJson(Map<?, ?> map) {
-        StringBuilder sb = new StringBuilder("{");
-        boolean first = true;
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (!first) sb.append(",");
-            sb.append("\"").append(entry.getKey()).append("\":\"")
-                    .append(entry.getValue() != null ? entry.getValue() : "").append("\"");
-            first = false;
-        }
-        sb.append("}");
-        return sb.toString();
     }
 
     private Mono<CallerContext> extractCaller(ServerWebExchange exchange) {

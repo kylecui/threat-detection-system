@@ -30,6 +30,28 @@ public class APTTemporalAccumulator {
     private static final int DEFAULT_HALF_LIFE_DAYS = 30;
     private static final int DEFAULT_WINDOW_DAYS = 90;
 
+    static final String UPSERT_SQL =
+            "INSERT INTO apt_temporal_accumulations (" +
+            "customer_id, attack_mac, attack_ip, " +
+            "total_attack_count, unique_ips_count, unique_ports_count, unique_devices_count, " +
+            "decay_accumulated_score, half_life_days, " +
+            "inferred_attack_phase, phase_confidence, " +
+            "window_start, window_end, last_updated) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT (customer_id, attack_mac, window_start) DO UPDATE SET " +
+            "total_attack_count = apt_temporal_accumulations.total_attack_count + EXCLUDED.total_attack_count, " +
+            "unique_ips_count = GREATEST(apt_temporal_accumulations.unique_ips_count, EXCLUDED.unique_ips_count), " +
+            "unique_ports_count = GREATEST(apt_temporal_accumulations.unique_ports_count, EXCLUDED.unique_ports_count), " +
+            "unique_devices_count = GREATEST(apt_temporal_accumulations.unique_devices_count, EXCLUDED.unique_devices_count), " +
+            "decay_accumulated_score = " +
+            "  (apt_temporal_accumulations.decay_accumulated_score * " +
+            "   POWER(2.0, -EXTRACT(EPOCH FROM (EXCLUDED.last_updated - apt_temporal_accumulations.last_updated)) / (86400 * apt_temporal_accumulations.half_life_days))) + " +
+            "  EXCLUDED.decay_accumulated_score, " +
+            "inferred_attack_phase = EXCLUDED.inferred_attack_phase, " +
+            "phase_confidence = EXCLUDED.phase_confidence, " +
+            "window_end = EXCLUDED.window_end, " +
+            "last_updated = EXCLUDED.last_updated";
+
     /**
      * 创建APT时序累积数据Sink
      *
@@ -46,37 +68,13 @@ public class APTTemporalAccumulator {
         logger.info("Creating APT Temporal Accumulator JDBC Sink");
         logger.info("JDBC URL: {}", jdbcUrl.replaceAll("password=[^&]*", "password=***"));
 
-        // UPSERT SQL - 插入或更新累积数据
-        String upsertSQL =
-            "INSERT INTO apt_temporal_accumulations (" +
-            "customer_id, attack_mac, attack_ip, " +
-            "total_attack_count, unique_ips_count, unique_ports_count, unique_devices_count, " +
-            "decay_accumulated_score, half_life_days, " +
-            "inferred_attack_phase, phase_confidence, " +
-            "window_start, window_end, last_updated) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-            "ON CONFLICT (customer_id, attack_mac, window_start) DO UPDATE SET " +
-            "total_attack_count = EXCLUDED.total_attack_count, " +
-            "unique_ips_count = GREATEST(apt_temporal_accumulations.unique_ips_count, EXCLUDED.unique_ips_count), " +
-            "unique_ports_count = GREATEST(apt_temporal_accumulations.unique_ports_count, EXCLUDED.unique_ports_count), " +
-            "unique_devices_count = GREATEST(apt_temporal_accumulations.unique_devices_count, EXCLUDED.unique_devices_count), " +
-            "decay_accumulated_score = " +
-            "  (apt_temporal_accumulations.decay_accumulated_score * " +
-            "   POWER(2.0, -EXTRACT(EPOCH FROM (EXCLUDED.last_updated - apt_temporal_accumulations.last_updated)) / (86400 * apt_temporal_accumulations.half_life_days))) + " +
-            "  EXCLUDED.decay_accumulated_score, " +
-            "inferred_attack_phase = EXCLUDED.inferred_attack_phase, " +
-            "phase_confidence = EXCLUDED.phase_confidence, " +
-            "window_start = EXCLUDED.window_start, " +
-            "window_end = EXCLUDED.window_end, " +
-            "last_updated = EXCLUDED.last_updated";
-
         return JdbcSink.sink(
-            upsertSQL,
+            UPSERT_SQL,
             (JdbcStatementBuilder<AggregatedAttackData>) (statement, data) -> {
                 try {
                     // 计算累积时间窗口
                     Instant windowEnd = Instant.now();
-                    Instant windowStart = windowEnd.minus(DEFAULT_WINDOW_DAYS, ChronoUnit.DAYS);
+                    Instant windowStart = bucketStart(windowEnd);
 
                     // This aggregate has no port list. Count-based classification needs no JDBC lookup.
                     AttackPhaseClassifier.AttackPhaseClassification phaseInfo =
@@ -119,6 +117,11 @@ public class APTTemporalAccumulator {
                 .withPassword(jdbcPassword)
                 .build()
         );
+    }
+
+    static Instant bucketStart(Instant windowEnd) {
+        long bucketSeconds = DEFAULT_WINDOW_DAYS * 86400L;
+        return Instant.ofEpochSecond(Math.floorDiv(windowEnd.getEpochSecond(), bucketSeconds) * bucketSeconds);
     }
 
     /**

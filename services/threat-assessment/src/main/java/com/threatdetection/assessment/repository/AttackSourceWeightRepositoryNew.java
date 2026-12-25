@@ -2,6 +2,7 @@ package com.threatdetection.assessment.repository;
 
 import com.threatdetection.assessment.model.AttackSourceWeight;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -109,6 +110,7 @@ public interface AttackSourceWeightRepositoryNew extends JpaRepository<AttackSou
      * @param customerId 客户ID
      * @param ipSegment IP段标识
      */
+    @Modifying
     @Query("DELETE FROM AttackSourceWeight a WHERE a.customerId = :customerId AND a.segmentName = :ipSegment")
     void deleteByCustomerIdAndIpSegment(@Param("customerId") String customerId, @Param("ipSegment") String ipSegment);
     

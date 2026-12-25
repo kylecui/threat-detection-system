@@ -217,7 +217,9 @@ public class TirePluginController {
         if (body.containsKey("slug")) existing.setSlug((String) body.get("slug"));
         if (body.containsKey("description")) existing.setDescription((String) body.get("description"));
         if (body.containsKey("pluginUrl")) existing.setPluginUrl((String) body.get("pluginUrl"));
-        if (body.containsKey("apiKey")) existing.setApiKey((String) body.get("apiKey"));
+        if (body.get("apiKey") instanceof String apiKey && !apiKey.isBlank()) {
+            existing.setApiKey(apiKey);
+        }
         if (body.containsKey("authType")) existing.setAuthType((String) body.get("authType"));
         if (body.containsKey("authHeader")) existing.setAuthHeader((String) body.get("authHeader"));
         if (body.containsKey("parserType")) existing.setParserType((String) body.get("parserType"));

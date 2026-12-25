@@ -30,7 +30,7 @@ class _CustomerModelCache:
         )
         self._thresholds: Dict[Tuple[str, int], float] = {}
         self._optimal_alphas: Dict[Tuple[str, int], float] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _evict_if_needed(self, cache: OrderedDict) -> None:
         while len(cache) > self._max_size:
@@ -47,26 +47,25 @@ class _CustomerModelCache:
                     key, default_threshold
                 )
 
-        ae_path = self._model_dir / customer_id / f"autoencoder_v1_tier{tier}.onnx"
-        if not ae_path.exists():
-            return None
+            ae_path = self._model_dir / customer_id / f"autoencoder_v1_tier{tier}.onnx"
+            if not ae_path.exists():
+                return None
 
-        providers = ["CPUExecutionProvider"]
-        sess_options = ort.SessionOptions()
-        session = ort.InferenceSession(
-            str(ae_path), sess_options=sess_options, providers=providers
-        )
+            providers = ["CPUExecutionProvider"]
+            sess_options = ort.SessionOptions()
+            session = ort.InferenceSession(
+                str(ae_path), sess_options=sess_options, providers=providers
+            )
 
-        threshold = default_threshold
-        metadata_map = session.get_modelmeta().custom_metadata_map
-        threshold_str = metadata_map.get("threshold")
-        if threshold_str:
-            try:
-                threshold = float(threshold_str)
-            except ValueError:
-                pass
+            threshold = default_threshold
+            metadata_map = session.get_modelmeta().custom_metadata_map
+            threshold_str = metadata_map.get("threshold")
+            if threshold_str:
+                try:
+                    threshold = float(threshold_str)
+                except ValueError:
+                    pass
 
-        with self._lock:
             self._ae_sessions[key] = session
             self._thresholds[key] = threshold
             self._evict_if_needed(self._ae_sessions)
@@ -81,26 +80,25 @@ class _CustomerModelCache:
                 self._bigru_sessions.move_to_end(key)
                 return self._bigru_sessions[key], self._optimal_alphas.get(key, 0.6)
 
-        bigru_path = self._model_dir / customer_id / f"bigru_v1_tier{tier}.onnx"
-        if not bigru_path.exists():
-            return None
+            bigru_path = self._model_dir / customer_id / f"bigru_v1_tier{tier}.onnx"
+            if not bigru_path.exists():
+                return None
 
-        providers = ["CPUExecutionProvider"]
-        sess_options = ort.SessionOptions()
-        session = ort.InferenceSession(
-            str(bigru_path), sess_options=sess_options, providers=providers
-        )
+            providers = ["CPUExecutionProvider"]
+            sess_options = ort.SessionOptions()
+            session = ort.InferenceSession(
+                str(bigru_path), sess_options=sess_options, providers=providers
+            )
 
-        alpha = 0.6
-        metadata_map = session.get_modelmeta().custom_metadata_map
-        alpha_str = metadata_map.get("optimal_alpha")
-        if alpha_str:
-            try:
-                alpha = float(alpha_str)
-            except ValueError:
-                pass
+            alpha = 0.6
+            metadata_map = session.get_modelmeta().custom_metadata_map
+            alpha_str = metadata_map.get("optimal_alpha")
+            if alpha_str:
+                try:
+                    alpha = float(alpha_str)
+                except ValueError:
+                    pass
 
-        with self._lock:
             self._bigru_sessions[key] = session
             self._optimal_alphas[key] = alpha
             self._evict_if_needed(self._bigru_sessions)
@@ -328,15 +326,15 @@ class InferenceEngine:
                 output = session.run(None, {input_name: arr})[0]
                 return np.asarray(output, dtype=np.float32), threshold
 
-        if tier not in self._sessions:
-            return np.asarray(features, dtype=np.float32), self._thresholds.get(
-                tier, self.default_threshold
-            )
+        with self._reload_lock:
+            session = self._sessions.get(tier)
+            threshold = self._thresholds.get(tier, self.default_threshold)
+        if session is None:
+            return np.asarray(features, dtype=np.float32), threshold
 
-        session = self._sessions[tier]
         input_name = session.get_inputs()[0].name
         output = session.run(None, {input_name: arr})[0]
-        return np.asarray(output, dtype=np.float32), self._thresholds[tier]
+        return np.asarray(output, dtype=np.float32), threshold
 
     def predict_bigru(
         self,

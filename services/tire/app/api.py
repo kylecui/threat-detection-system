@@ -380,7 +380,7 @@ async def get_snapshot_detail(snapshot_id: int, request: Request):
         raise HTTPException(status_code=404, detail=f"Snapshot {snapshot_id} not found")
     if not _can_view_snapshot(user, snapshot):
         raise HTTPException(status_code=403, detail="Access denied")
-        return JSONResponse(content=_camelize_json(snapshot))
+    return JSONResponse(content=_camelize_json(snapshot))
 
 
 @app.get("/api/v1/debug/sources/{ip}")

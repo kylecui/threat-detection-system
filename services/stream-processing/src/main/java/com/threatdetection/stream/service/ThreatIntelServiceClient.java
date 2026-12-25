@@ -11,7 +11,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,9 +50,7 @@ public class ThreatIntelServiceClient {
             return cached.intelWeight;
         }
 
-        double weight = fetchIntelWeight(attackIp);
-        resultCache.put(attackIp, new CachedResult(weight, System.currentTimeMillis()));
-        return weight;
+        return fetchAndCache(attackIp).intelWeight;
     }
 
     public int getIntelScore(String attackIp) {
@@ -66,43 +63,29 @@ public class ThreatIntelServiceClient {
             return cached.intelScore;
         }
 
-        fetchAndCache(attackIp);
-        cached = resultCache.get(attackIp);
-        return cached != null ? cached.intelScore : 0;
+        return fetchAndCache(attackIp).intelScore;
     }
 
-    private double fetchIntelWeight(String attackIp) {
+    private CachedResult fetchAndCache(String attackIp) {
         try {
             JsonNode response = fetchLookup(attackIp);
-            if (response == null) {
-                return 1.0;
+            if (response != null && response.isObject()) {
+                CachedResult result = new CachedResult(
+                        response.path("intelWeight").asDouble(1.0),
+                        response.path("confidence").asInt(0),
+                        System.currentTimeMillis());
+                resultCache.put(attackIp, result);
+                return result;
             }
-
-            double intelWeight = response.path("intelWeight").asDouble(1.0);
-            int intelScore = response.path("confidence").asInt(0);
-            resultCache.put(attackIp, new CachedResult(intelWeight, intelScore, System.currentTimeMillis()));
-            return intelWeight;
-        } catch (Exception e) {
-            logger.warn("Failed to fetch intel weight for IP {}: {}", attackIp, e.getMessage());
-            return 1.0;
-        }
-    }
-
-    private void fetchAndCache(String attackIp) {
-        try {
-            JsonNode response = fetchLookup(attackIp);
-            if (response == null) {
-                resultCache.put(attackIp, new CachedResult(1.0, 0, System.currentTimeMillis()));
-                return;
-            }
-
-            double intelWeight = response.path("intelWeight").asDouble(1.0);
-            int intelScore = response.path("confidence").asInt(0);
-            resultCache.put(attackIp, new CachedResult(intelWeight, intelScore, System.currentTimeMillis()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.warn("Threat intel lookup interrupted for IP {}", attackIp);
         } catch (Exception e) {
             logger.warn("Failed to fetch intel data for IP {}: {}", attackIp, e.getMessage());
-            resultCache.put(attackIp, new CachedResult(1.0, 0, System.currentTimeMillis()));
         }
+        return resultCache.compute(attackIp, (ip, cached) -> cached != null && !cached.isExpired()
+                ? cached
+                : new CachedResult(1.0, 0, System.currentTimeMillis()));
     }
 
     private JsonNode fetchLookup(String attackIp) throws IOException, InterruptedException {
@@ -140,10 +123,6 @@ public class ThreatIntelServiceClient {
         final double intelWeight;
         final int intelScore;
         final long cachedAt;
-
-        CachedResult(double intelWeight, long cachedAt) {
-            this(intelWeight, 0, cachedAt);
-        }
 
         CachedResult(double intelWeight, int intelScore, long cachedAt) {
             this.intelWeight = intelWeight;
