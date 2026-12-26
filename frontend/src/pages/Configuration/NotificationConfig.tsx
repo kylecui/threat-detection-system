@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import {
   Card,
   Form,
@@ -18,6 +18,7 @@ import {
 import { SaveOutlined, ReloadOutlined, ExperimentOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import apiClient from '@/services/api';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import { useScope } from '@/contexts/ScopeContext';
 import { usePermission } from '@/hooks/usePermission';
 import type { SmtpConfig, NotificationConfig as NotificationConfigType } from '@/types';
@@ -28,15 +29,19 @@ const NotificationConfig = () => {
   const [smtpForm] = Form.useForm();
   const [notifForm] = Form.useForm();
   const [smtpConfig, setSmtpConfig] = useState<SmtpConfig | null>(null);
-  const [, setNotifConfig] = useState<NotificationConfigType | null>(null);
+  const [notifConfig, setNotifConfig] = useState<{ customerId: string; signal: AbortSignal } | null>(null);
+  const [notifLoadError, setNotifLoadError] = useState<string>();
+  const { start: startNotifRead, cancel: cancelNotifRead } = useLatestRead();
   const [smtpLoading, setSmtpLoading] = useState(false);
   const [notifLoading, setNotifLoading] = useState(false);
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [notifTesting, setNotifTesting] = useState(false);
 
   const { effectiveCustomerId: customerId } = useScope();
-  const { isSuperAdmin, isTenantAdmin } = usePermission();
-  const canManageSmtp = isSuperAdmin || isTenantAdmin;
+  const { isSuperAdmin, isTenantAdmin, isCustomerAdmin } = usePermission();
+  const canManageSmtp = isSuperAdmin;
+  const canManageCustomerNotif = isSuperAdmin || isTenantAdmin || isCustomerAdmin;
+  const notificationReady = !!notifConfig && notifConfig.customerId === customerId && !notifConfig.signal.aborted;
 
   const loadSmtpConfig = useCallback(async () => {
     if (!canManageSmtp) return;
@@ -66,30 +71,39 @@ const NotificationConfig = () => {
   }, [canManageSmtp, smtpForm]);
 
   const loadNotifConfig = useCallback(async () => {
+    const signal = startNotifRead();
+    setNotifConfig(null);
+    setNotifLoadError(undefined);
+    setNotifLoading(!!customerId);
     if (!customerId) return;
+    notifForm.resetFields();
     try {
-      setNotifLoading(true);
       const resp = await apiClient.get<NotificationConfigType>(
         `/api/v1/customers/${customerId}/notification-config`,
-        { suppressGlobalError: true }
+        { suppressGlobalError: true, signal }
       );
-      setNotifConfig(resp.data);
+      if (signal.aborted) return;
+      setNotifConfig({ customerId, signal });
       notifForm.setFieldsValue({
         ...resp.data,
         quietHoursStart: resp.data.quietHoursStart?.slice(0, 5),
         quietHoursEnd: resp.data.quietHoursEnd?.slice(0, 5),
       });
     } catch {
-      console.log('No notification config found');
+      if (!signal.aborted) setNotifLoadError(customerId);
     } finally {
-      setNotifLoading(false);
+      if (!signal.aborted) setNotifLoading(false);
     }
-  }, [customerId, notifForm]);
+  }, [customerId, notifForm, startNotifRead]);
 
   useEffect(() => {
-    loadSmtpConfig();
-    loadNotifConfig();
-  }, [loadNotifConfig, loadSmtpConfig]);
+    void loadSmtpConfig();
+  }, [loadSmtpConfig]);
+
+  useLayoutEffect(() => {
+    void loadNotifConfig();
+    return cancelNotifRead;
+  }, [loadNotifConfig, cancelNotifRead]);
 
   const handleSmtpSave = async (values: Record<string, unknown>) => {
     try {
@@ -102,15 +116,14 @@ const NotificationConfig = () => {
   };
 
   const handleNotifSave = async (values: Record<string, unknown>) => {
-    if (!customerId) {
-      message.warning(t('notificationConfig.setCustomerIdFirst'));
-      return;
-    }
+    if (!customerId || !canManageCustomerNotif || !notificationReady || !notifConfig) return;
+    const { signal } = notifConfig;
     try {
       await apiClient.put(
         `/api/v1/customers/${customerId}/notification-config`,
         values
       );
+      if (signal.aborted) return;
       message.success(t('notificationConfig.preferenceSaved'));
       loadNotifConfig();
     } catch {
@@ -143,13 +156,16 @@ const NotificationConfig = () => {
   };
 
   const handleNotifTest = async () => {
-    if (!customerId) return;
+    if (!customerId || !canManageCustomerNotif || !notificationReady || !notifConfig) return;
+    const { signal } = notifConfig;
     try {
       setNotifTesting(true);
       const values = await notifForm.validateFields();
+      if (signal.aborted) return;
       await apiClient.put(`/api/v1/customers/${customerId}/notification-config`, values, {
         suppressGlobalError: true,
       });
+      if (signal.aborted) return;
       const response = await apiClient.post<{
         success: boolean;
         status: string;
@@ -159,6 +175,7 @@ const NotificationConfig = () => {
       }>(`/api/v1/customers/${customerId}/notification-config/test`, undefined, {
         suppressGlobalError: true,
       });
+      if (signal.aborted) return;
       const detail = response.data.results
         .map((result) => `${result.channel} · ${result.target}: ${result.success ? 'OK' : result.message}`)
         .join('\n');
@@ -318,11 +335,15 @@ const NotificationConfig = () => {
               type="info"
               showIcon
             />
+            {notifLoadError === customerId && (
+              <Alert type="error" showIcon message={t('notificationConfig.preferenceLoadFailed')} />
+            )}
             <Form
               className="tds-config-form tds-config-form--wide"
               form={notifForm}
               layout="vertical"
               onFinish={handleNotifSave}
+              disabled={!canManageCustomerNotif || !notificationReady}
             >
               <Form.Item
                 label={t('notificationConfig.emailNotification')}
@@ -504,17 +525,17 @@ const NotificationConfig = () => {
 
               <Form.Item>
                 <Space className="tds-config-actions" wrap>
-                  <Button type="primary" htmlType="submit" icon={<SaveOutlined />}>
-                    {t('notificationConfig.savePreference')}
-                  </Button>
-                  <Button
-                    icon={<ExperimentOutlined />}
-                    loading={notifTesting}
-                    onClick={handleNotifTest}
-                  >
-                    {t('notificationConfig.testNotification')}
-                  </Button>
-                  <Button icon={<ReloadOutlined />} onClick={loadNotifConfig}>
+                  {canManageCustomerNotif && (
+                    <>
+                      <Button type="primary" htmlType="submit" icon={<SaveOutlined />}>
+                        {t('notificationConfig.savePreference')}
+                      </Button>
+                      <Button icon={<ExperimentOutlined />} loading={notifTesting} onClick={handleNotifTest}>
+                        {t('notificationConfig.testNotification')}
+                      </Button>
+                    </>
+                  )}
+                  <Button icon={<ReloadOutlined />} onClick={loadNotifConfig} disabled={notifLoading}>
                     {t('common.refresh')}
                   </Button>
                 </Space>

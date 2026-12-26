@@ -67,6 +67,61 @@ describe('ScopeContext', () => {
     expect(localStorage.getItem('scope_customer_id')).toBeNull();
   });
 
+  test('keeps the fixed tenant while initialization is pending and after a customer refresh failure', async () => {
+    localStorage.setItem('token', 'token');
+    localStorage.setItem('user', JSON.stringify({
+      id: 2, username: 'ta', roles: ['TENANT_ADMIN'], tenantId: 999,
+    }));
+    let reject!: (error: Error) => void;
+    apiGet.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+
+    const { result } = renderHook(() => useScope(), { wrapper });
+    await waitFor(() => expect(result.current.tenantId).toBe(999));
+    expect(result.current.initialized).toBe(false);
+    expect(localStorage.getItem('scope_tenant_id')).toBe('999');
+    await act(async () => reject(new Error('network')));
+    expect(result.current.initialized).toBe(true);
+    expect(result.current.scopeMode).toBe('tenant');
+    expect(result.current.customersError).toBe('load_failed');
+  });
+
+  test('ignores a slow previous tenant refresh and keeps selections missing from the first page', async () => {
+    localStorage.setItem('token', 'token');
+    localStorage.setItem('user', JSON.stringify({ id: 1, username: 'sa', roles: ['SUPER_ADMIN'] }));
+    apiGet
+      .mockResolvedValueOnce({ data: { content: [{ id: 1, status: 'ACTIVE' }] } })
+      .mockResolvedValueOnce({ data: { content: [] } });
+    const { result } = renderHook(() => useScope(), { wrapper });
+    await waitFor(() => expect(result.current.initialized).toBe(true));
+
+    let completeOld!: (data: unknown) => void;
+    apiGet.mockReturnValueOnce(new Promise(resolve => { completeOld = resolve; }));
+    let oldRead!: ReturnType<typeof result.current.refreshCustomers>;
+    act(() => { oldRead = result.current.refreshCustomers(); });
+    const oldSignal = apiGet.mock.calls[2][1].signal as AbortSignal;
+
+    act(() => {
+      result.current.setTenantId(88);
+      result.current.setCustomerId('chosen');
+    });
+    expect(oldSignal.aborted).toBe(true);
+    apiGet.mockResolvedValueOnce({
+      data: { totalElements: 100, content: [{ customerId: 'current', tenantId: 88, status: 'ACTIVE' }] },
+    });
+    await act(async () => { await result.current.refreshCustomers(88); });
+    await act(async () => {
+      completeOld({ data: { content: [{ customerId: 'stale', tenantId: 1, status: 'ACTIVE' }] } });
+      await oldRead;
+    });
+    expect(result.current.customers.map(customer => customer.customerId)).toEqual(['current']);
+    expect(result.current.effectiveCustomerId).toBe('chosen');
+
+    apiGet.mockResolvedValueOnce({ data: { totalElements: 100, content: [{ id: 1, status: 'ACTIVE' }] } });
+    await act(async () => { await result.current.refreshTenants(); });
+    expect(result.current.tenantId).toBe(88);
+    expect(result.current.effectiveCustomerId).toBe('chosen');
+  });
+
   test('customer administrators are fixed to the customer in their authenticated identity', async () => {
     localStorage.setItem('token', 'token');
     localStorage.setItem('user', JSON.stringify({

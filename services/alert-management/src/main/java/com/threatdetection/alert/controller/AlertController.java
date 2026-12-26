@@ -124,6 +124,7 @@ public class AlertController {
             @Parameter(description = "客户ID") @RequestParam(required = false) String customerId,
             @Parameter(description = "告警状态") @RequestParam(required = false) AlertStatus status,
             @Parameter(description = "告警严重程度") @RequestParam(required = false) AlertSeverity severity,
+            @Parameter(description = "攻击 MAC") @RequestParam(name = "attackMac", required = false) String attackMac,
             @Parameter(description = "开始时间") @RequestParam(required = false) LocalDateTime startTime,
             @Parameter(description = "结束时间") @RequestParam(required = false) LocalDateTime endTime,
             @Parameter(description = "页码（从0开始）") @RequestParam(defaultValue = "0") @Min(0) int page,
@@ -138,8 +139,8 @@ public class AlertController {
                 && !List.of(roles.split(",")).contains("SUPER_ADMIN");
         if (tenantScoped && tenant == null) return ResponseEntity.status(403).build();
         Page<Alert> alerts = tenantScoped
-                ? alertService.findAlertsForTenant(tenant,customerId,status,severity,startTime,endTime,pageable)
-                : alertService.findAlerts(customerId, status, severity, startTime, endTime, pageable);
+                ? alertService.findAlertsForTenant(tenant, customerId, status, severity, startTime, endTime, attackMac, pageable)
+                : alertService.findAlerts(customerId, status, severity, startTime, endTime, attackMac, pageable);
 
         return ResponseEntity.ok(alerts);
     }

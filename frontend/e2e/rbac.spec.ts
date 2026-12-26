@@ -43,6 +43,28 @@ test.describe('RBAC menu visibility and route access', () => {
     await expect(page.getByRole('menuitem').filter({ hasText: 'Pipeline Health' })).toHaveCount(0);
   });
 
+  test('CUSTOMER_ADMIN can read alert and intelligence rows without write controls', async ({ page }) => {
+    await setAuthState(page, 'CUSTOMER_ADMIN');
+    await gotoReady(page, '/investigate/alerts');
+    await page.locator('.ant-segmented-item').filter({ hasText: 'Detail View' }).click();
+    await expect(page.getByRole('button', { name: 'View alert details' })).toBeVisible();
+    for (const name of ['Complete Disposition', 'Assign Owner', 'Elevate Handling', 'Cancel Elevation']) {
+      await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+
+    await gotoReady(page, '/investigate/intel');
+    const indicator = page.getByRole('row').filter({ hasText: '198.51.100.23' });
+    await expect(indicator).toBeVisible();
+    await expect(indicator.getByRole('button', { name: 'Record Recurrence' })).toHaveCount(0);
+    await expect(indicator.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+
+    await page.getByRole('tab', { name: 'Feed Management' }).click();
+    const feed = page.getByRole('row').filter({ hasText: 'Abuse IP blocklist' });
+    await expect(feed).toBeVisible();
+    await expect(feed.getByRole('switch')).toHaveCount(0);
+    await expect(feed.getByRole('button', { name: 'Poll' })).toHaveCount(0);
+  });
+
   test('direct access to restricted route is blocked for CUSTOMER_USER', async ({ page }) => {
     await setAuthState(page, 'CUSTOMER_USER');
     await gotoReady(page, '/admin/tenants');

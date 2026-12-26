@@ -1135,7 +1135,12 @@ export const DevicesTab = () => {
   const deviceMutation = useSubmitGuard();
 
   const { effectiveCustomerId: customerId } = useScope();
-  const [controlDevice, setControlDevice] = useState<Device | null>(null);
+  const [controlDevice, setControlDevice] = useState<{ customerId: string; device: Device } | null>(null);
+  const scopedControlDevice = controlDevice?.customerId === customerId ? controlDevice : null;
+
+  useEffect(() => {
+    setControlDevice(previous => previous?.customerId === customerId ? previous : null);
+  }, [customerId]);
   const [telemetryDevice, setTelemetryDevice] = useState<{ customerId: string; device: Device } | null>(null);
 
   const handleBind = async () => {
@@ -1288,7 +1293,11 @@ export const DevicesTab = () => {
         <TableActionButton
           label={t("nav.deviceControl")}
           icon={<ControlOutlined />}
-          onClick={() => setControlDevice(record)}
+          onClick={() => {
+            if (customerId && record.customerId === customerId) {
+              setControlDevice({ customerId: record.customerId, device: record });
+            }
+          }}
         />
         <TableActionButton
           label={t("customersDevices.heartbeatHistory")}
@@ -1325,9 +1334,11 @@ export const DevicesTab = () => {
         />
       )}
       {/* Give Ant Design's child popups the same layer as the themed drawer. */}
-      <Drawer title={`设备控制 · ${controlDevice?.devSerial || ''}`} open={Boolean(controlDevice)} zIndex={drawerPopupZIndex}
+      <Drawer title={`设备控制 · ${scopedControlDevice?.device.devSerial || ''}`} open={Boolean(scopedControlDevice)} zIndex={drawerPopupZIndex}
         extra={<TimezoneSwitcher withinOverlay />} width="min(960px, 100vw)" destroyOnClose onClose={() => setControlDevice(null)}>
-        {controlDevice && customerId && <DeviceControlPanel key={`${customerId}:${controlDevice.devSerial}`} customerId={customerId} devSerial={controlDevice.devSerial} />}
+        {scopedControlDevice && <DeviceControlPanel
+          key={`${scopedControlDevice.customerId}:${scopedControlDevice.device.devSerial}`}
+          customerId={scopedControlDevice.customerId} devSerial={scopedControlDevice.device.devSerial} />}
       </Drawer>
       <Card className="tds-governance-context" size="small">
         <Space align="center" wrap>

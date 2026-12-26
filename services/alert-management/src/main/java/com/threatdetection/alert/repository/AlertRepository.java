@@ -221,9 +221,19 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     String TENANT_SCOPE = " EXISTS (SELECT FROM customers c JOIN tenants t ON t.id=c.tenant_id " +
             "WHERE c.customer_id=(CAST(alerts.metadata AS jsonb)->>'customerId') AND c.tenant_id=:tenant " +
             "AND c.status='ACTIVE' AND t.status='ACTIVE' AND (CAST(:customer AS text) IS NULL OR c.customer_id=:customer)) ";
-    String SCOPED_LIST_FILTER = TENANT_SCOPE +
-            "AND (CAST(:status AS text) IS NULL OR status=:status) AND (CAST(:severity AS text) IS NULL OR severity=:severity) " +
+    String LIST_FILTER = "AND (CAST(:status AS text) IS NULL OR status=:status) " +
+            "AND (CAST(:severity AS text) IS NULL OR severity=:severity) " +
             "AND (CAST(:start AS timestamp) IS NULL OR created_at>=:start) AND (CAST(:end AS timestamp) IS NULL OR created_at<=:end)";
+    String SCOPED_LIST_FILTER = TENANT_SCOPE + LIST_FILTER +
+            " AND (CAST(:attackMac AS text) IS NULL OR UPPER(attack_mac) = UPPER(:attackMac))";
+    String MAC_LIST_FILTER = "UPPER(attack_mac) = UPPER(:attackMac) " +
+            "AND (CAST(:customer AS text) IS NULL OR (CAST(metadata AS jsonb)->>'customerId')=:customer) " + LIST_FILTER;
+
+    @Query(value = "SELECT * FROM alerts WHERE " + MAC_LIST_FILTER,
+           countQuery = "SELECT COUNT(*) FROM alerts WHERE " + MAC_LIST_FILTER, nativeQuery = true)
+    Page<Alert> findAlertsByMac(@Param("customer") String customer, @Param("status") String status,
+            @Param("severity") String severity, @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end, @Param("attackMac") String attackMac, Pageable pageable);
     String SCOPED_GROUP_FILTER = "attack_mac IS NOT NULL AND " + TENANT_SCOPE +
             "AND (CAST(:status AS text) IS NULL OR status=:status)";
 
@@ -231,7 +241,8 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
            countQuery="SELECT count(*) FROM alerts WHERE " + SCOPED_LIST_FILTER,nativeQuery=true)
     Page<Alert> findForTenant(@Param("tenant") Long tenant,@Param("customer") String customer,
             @Param("status") String status,@Param("severity") String severity,
-            @Param("start") LocalDateTime start,@Param("end") LocalDateTime end,Pageable pageable);
+            @Param("start") LocalDateTime start,@Param("end") LocalDateTime end,
+            @Param("attackMac") String attackMac, Pageable pageable);
 
     @Query(value="SELECT attack_mac,(array_agg(severity ORDER BY CASE severity " +
             "WHEN 'CRITICAL' THEN 5 WHEN 'HIGH' THEN 4 WHEN 'MEDIUM' THEN 3 WHEN 'LOW' THEN 2 ELSE 1 END DESC))[1]," +

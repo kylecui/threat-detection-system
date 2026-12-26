@@ -262,13 +262,22 @@ public class AssessmentController {
             @Parameter(description = "Customer ID", required = true)
             @RequestParam(name = "customer_id") String customerId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(name = "threat_level", required = false) String threatLevel,
+            @RequestParam(name = "start_time", required = false) String startTime,
+            @RequestParam(name = "end_time", required = false) String endTime,
+            @RequestParam(name = "attack_mac", required = false) String attackMac) {
 
         logger.info("Querying grouped assessments: customerId={}, page={}, size={}", customerId, page, size);
 
         try {
-            Page<GroupedThreatResponse> result = threatQueryService.getGroupedAssessmentList(customerId, page, size);
+            Instant start = startTime != null && !startTime.isBlank() ? Instant.parse(startTime) : null;
+            Instant end = endTime != null && !endTime.isBlank() ? Instant.parse(endTime) : null;
+            Page<GroupedThreatResponse> result = threatQueryService.getGroupedAssessmentList(
+                    customerId, page, size, threatLevel, start, end, attackMac);
             return ResponseEntity.ok(result);
+        } catch (DateTimeParseException e) {
+            return ResponseEntity.badRequest().build();
         } catch (Exception e) {
             logger.error("Error querying grouped assessments: customerId={}", customerId, e);
             return ResponseEntity.internalServerError().build();

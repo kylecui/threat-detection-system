@@ -432,19 +432,11 @@ public interface ThreatAssessmentRepository extends JpaRepository<ThreatAssessme
             nativeQuery = true)
     Page<ThreatAssessment> findRecentByTenant(@Param("tenantId") long tenantId, Pageable pageable);
 
-    @Query(value = "SELECT attack_mac, customer_id, " +
-            "MAX(threat_level) as max_threat_level, " +
-            "MAX(threat_score) as max_threat_score, " +
-            "COUNT(*) as assessment_count, " +
-            "MAX(assessment_time) as latest_assessment_time, " +
-            "SUM(attack_count) as total_attack_count, " +
-            "COUNT(DISTINCT detection_tier) as tier_count, COUNT(*) OVER () as total_groups " +
-            "FROM threat_assessments " +
-            "WHERE customer_id = :customerId " +
-            "GROUP BY attack_mac, customer_id " +
-            "ORDER BY MAX(threat_score) DESC, attack_mac ASC",
-            nativeQuery = true)
-    List<Object[]> findGroupedByCustomerId(@Param("customerId") String customerId, Pageable pageable);
+    String GROUPED_FILTER = "customer_id IN (:customerIds) " +
+            "AND (CAST(:level AS varchar) IS NULL OR threat_level = :level) " +
+            "AND (CAST(:start AS timestamp with time zone) IS NULL OR assessment_time >= :start) " +
+            "AND (CAST(:end AS timestamp with time zone) IS NULL OR assessment_time <= :end) " +
+            "AND (CAST(:mac AS varchar) IS NULL OR attack_mac = :mac) ";
 
     @Query(value = "SELECT attack_mac, customer_id, " +
             "MAX(threat_level) as max_threat_level, " +
@@ -454,12 +446,17 @@ public interface ThreatAssessmentRepository extends JpaRepository<ThreatAssessme
             "SUM(attack_count) as total_attack_count, " +
             "COUNT(DISTINCT detection_tier) as tier_count, COUNT(*) OVER () as total_groups " +
             "FROM threat_assessments " +
-            "WHERE customer_id IN (:customerIds) " +
+            "WHERE " + GROUPED_FILTER +
             "GROUP BY attack_mac, customer_id " +
             "ORDER BY MAX(threat_score) DESC, customer_id ASC, attack_mac ASC",
             nativeQuery = true)
-    List<Object[]> findGroupedByCustomerIds(@Param("customerIds") List<String> customerIds, Pageable pageable);
+    List<Object[]> findGroupedByCustomerIds(@Param("customerIds") List<String> customerIds,
+            @Param("level") String level, @Param("start") Instant start, @Param("end") Instant end,
+            @Param("mac") String mac, Pageable pageable);
+
     @Query(value = "SELECT COUNT(*) FROM (SELECT customer_id, attack_mac FROM threat_assessments " +
-            "WHERE customer_id IN (:customerIds) GROUP BY customer_id, attack_mac) grouped", nativeQuery = true)
-    long countGroupedForCustomers(@Param("customerIds") List<String> customerIds);
+            "WHERE " + GROUPED_FILTER + "GROUP BY customer_id, attack_mac) grouped", nativeQuery = true)
+    long countGroupedForCustomers(@Param("customerIds") List<String> customerIds,
+            @Param("level") String level, @Param("start") Instant start, @Param("end") Instant end,
+            @Param("mac") String mac);
 }

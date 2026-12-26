@@ -2,6 +2,7 @@ import apiClient from './api';
 import { readWithCache } from './readCache';
 import { formatZonedIso } from '@/utils/formatDateTime';
 import { getTimeZone } from '@/utils/timezone';
+
 import type {
   ThreatAssessment,
   GroupedThreatResponse,
@@ -15,6 +16,13 @@ import type {
   PortDistribution,
 } from '@/types';
 
+function formatCsv(headers: string[], rows: unknown[][]): string {
+  const escape = (value: unknown) => {
+    const text = String(value ?? '');
+    return /["\r\n,]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [headers.join(','), ...rows.map(row => row.map(escape).join(','))].join('\n');
+}
 /**
  * 威胁评估服务
  * 
@@ -215,14 +223,6 @@ class ThreatService {
       'mitigationRecommendations',
     ];
 
-    const escape = (value: unknown): string => {
-      const text = String(value ?? '');
-      if (text.includes('"') || text.includes(',') || text.includes('\n')) {
-        return `"${text.replace(/"/g, '""')}"`;
-      }
-      return text;
-    };
-
     const rows = threats.map((item) => [
       item.id,
       item.customerId,
@@ -242,8 +242,25 @@ class ThreatService {
       item.mitigationRecommendations?.join('; ') ?? '',
     ]);
 
-    const lines = [headers.join(','), ...rows.map((row) => row.map((cell) => escape(cell)).join(','))];
-    return lines.join('\n');
+    return formatCsv(headers, rows);
+  }
+
+  exportGroupedThreatsToCsv(groups: GroupedThreatResponse[], timezone = getTimeZone()): string {
+    return formatCsv([
+      'customerId', 'attackMac', 'maxThreatLevel', 'maxThreatScore',
+      'assessmentCount', 'latestAssessmentTime', 'totalAttackCount', 'tierCount',
+    ], groups.map(group => [
+      group.customerId, group.attackMac, group.maxThreatLevel, group.maxThreatScore, group.assessmentCount,
+      formatZonedIso(group.latestAssessmentTime, timezone) ?? group.latestAssessmentTime,
+      group.totalAttackCount, group.tierCount,
+    ]));
+  }
+
+  exportGroupedThreatsToJson(groups: GroupedThreatResponse[], timezone = getTimeZone()): string {
+    return JSON.stringify(groups.map(group => ({
+      ...group,
+      latestAssessmentTime: formatZonedIso(group.latestAssessmentTime, timezone) ?? group.latestAssessmentTime,
+    })), null, 2);
   }
 
   /**

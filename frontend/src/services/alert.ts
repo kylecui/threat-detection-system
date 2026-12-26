@@ -24,6 +24,11 @@ class AlertService {
     return response.data;
   }
 
+  /** 获取指定 MAC 的一页告警。 */
+  getAlertsForMac(attackMac: string, customerId: string | undefined, page: number, signal: AbortSignal) {
+    return this.getAlerts({ attackMac, customerId, page, size: 20, sortBy: 'created_at', sortDir: 'DESC' }, signal);
+  }
+
   /** 获取分组告警列表 */
   async getGroupedAlerts(filter: AlertQueryFilter, signal?: AbortSignal): Promise<PaginatedResponse<GroupedAlertResponse>> {
     const response = await apiClient.get<PaginatedResponse<GroupedAlertResponse>>(

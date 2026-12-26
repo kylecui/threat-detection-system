@@ -2,9 +2,12 @@ import { hosts, type NoteDisplay } from '@/services/hosts';
 import HostMacLink from '@/components/HostMacLink';
 import { readWithCache } from '@/services/readCache';
 import { useLatestRead } from '@/hooks/useLatestRead';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useScopedExpandedRows } from '@/hooks/useScopedExpandedRows';
+import PermissionGate from '@/components/PermissionGate';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Table,
+  Alert as AlertMessage,
   Segmented,
   Spin,
   Tag,
@@ -148,8 +151,20 @@ const AlertCenter = () => {
   const [groupedData, setGroupedData] = useState<GroupedAlertResponse[]>([]);
   const [groupedTotal, setGroupedTotal] = useState(0);
   const [groupedLoading, setGroupedLoading] = useState(false);
-  const [expandedMacs, setExpandedMacs] = useState<string[]>([]);
-  const [subRows, setSubRows] = useState<Record<string, Alert[]>>({});
+  const alertScopeKey = JSON.stringify([tenantId, effectiveCustomerId, viewMode]);
+  const [groupedPagination, setGroupedPagination] = useState({ scope: '', page: 1, size: 20 });
+  const groupedPage = groupedPagination.scope === alertScopeKey ? groupedPagination.page : 1;
+  const groupedSize = groupedPagination.size;
+
+  useEffect(() => {
+    setGroupedPagination(previous => previous.scope === alertScopeKey
+      ? previous
+      : { ...previous, scope: alertScopeKey, page: 1 });
+  }, [alertScopeKey]);
+
+  const expanded = useScopedExpandedRows(alertScopeKey, (mac, signal, page) =>
+    alertService.getAlertsForMac(mac, effectiveCustomerId, page, signal),
+  );
 
   const openAlertDetail = useCallback(
     async (alert: Alert) => {
@@ -278,7 +293,7 @@ const AlertCenter = () => {
   }, [effectiveCustomerId, tenantId, loadAnalytics, cancelAnalytics]);
 
   const fetchGroupedAlerts = useCallback(
-    async (p = 1, ps = 20) => {
+    async () => {
       if (!initialized) return;
       const signal = startGrouped();
       setGroupedLoading(true);
@@ -294,8 +309,8 @@ const AlertCenter = () => {
       };
       try {
         const filter: AlertQueryFilter = {
-          page: p - 1,
-          size: ps,
+          page: groupedPage - 1,
+          size: groupedSize,
           sortBy: "latest_alert_time",
           sortDir: "DESC",
         };
@@ -310,44 +325,31 @@ const AlertCenter = () => {
         if (!signal.aborted) setGroupedLoading(false);
       }
     },
-    [effectiveCustomerId, initialized, startGrouped, t],
+    [effectiveCustomerId, groupedPage, groupedSize, initialized, startGrouped, t],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (viewMode === "grouped") {
       void fetchGroupedAlerts();
     }
     return cancelGrouped;
   }, [viewMode, tenantId, fetchGroupedAlerts, cancelGrouped]);
 
-  const handleAlertExpand = useCallback(
-    async (expanded: boolean, record: GroupedAlertResponse) => {
-      if (!expanded) {
-        setExpandedMacs((prev) => prev.filter((m) => m !== record.attackMac));
-        return;
-      }
-      setExpandedMacs((prev) =>
-        prev.includes(record.attackMac) ? prev : [...prev, record.attackMac],
-      );
-      if (subRows[record.attackMac]) return;
-      try {
-        const result = await alertService.getAlerts({
-          customerId: effectiveCustomerId,
-          page: 0,
-          size: 100,
-          sortBy: "created_at",
-          sortDir: "DESC",
-        });
-        const filtered = result.content.filter(
-          (a: Alert) => a.attackMac === record.attackMac,
-        );
-        setSubRows((prev) => ({ ...prev, [record.attackMac]: filtered }));
-      } catch {
-        message.error(t("common.operationFailed"));
-      }
-    },
-    [effectiveCustomerId, subRows, t],
-  );
+  useLayoutEffect(() => {
+    setResolveModalOpen(false);
+    setAssignModalOpen(false);
+    setEscalateModalOpen(false);
+    setCurrentAlert(null);
+  }, [alertScopeKey]);
+
+  const refreshAfterMutation = (alert: Alert) => {
+    actionRef.current?.reload();
+    if (alert.attackMac) {
+      expanded.invalidate(alert.attackMac);
+      if (expanded.expandedKeys.includes(alert.attackMac)) void expanded.load(alert.attackMac, true);
+    }
+    void fetchGroupedAlerts();
+  };
 
   /** 处理解决告警 */
   const handleResolve = async () => {
@@ -359,11 +361,11 @@ const AlertCenter = () => {
         resolution: resolution.trim(),
         resolvedBy: currentUser.username,
       });
+      if (!expanded.isCurrent()) return;
       message.success(t("alertCenter.messageResolved"));
       setResolveModalOpen(false);
       setResolution("");
-      actionRef.current?.reload();
-      void fetchGroupedAlerts();
+      refreshAfterMutation(currentAlert);
       void loadAnalytics();
     } catch {
       message.error(t("common.operationFailed"));
@@ -379,11 +381,11 @@ const AlertCenter = () => {
     if (!alertMutation.begin()) return;
     try {
       await alertService.assign(currentAlert.id, assignTo);
+      if (!expanded.isCurrent()) return;
       message.success(t("alertCenter.messageAssigned"));
       setAssignModalOpen(false);
       setAssignTo("");
-      actionRef.current?.reload();
-      void fetchGroupedAlerts();
+      refreshAfterMutation(currentAlert);
     } catch {
       message.error(t("common.operationFailed"));
     } finally {
@@ -398,11 +400,11 @@ const AlertCenter = () => {
     if (!alertMutation.begin()) return;
     try {
       await alertService.escalate(currentAlert.id, escalateReason.trim());
+      if (!expanded.isCurrent()) return;
       message.success(t("alertCenter.messageEscalated"));
       setEscalateModalOpen(false);
       setEscalateReason("");
-      actionRef.current?.reload();
-      void fetchGroupedAlerts();
+      refreshAfterMutation(currentAlert);
     } catch {
       message.error(t("common.operationFailed"));
     } finally {
@@ -416,9 +418,9 @@ const AlertCenter = () => {
     setCancellingEscalationId(alert.id);
     try {
       await alertService.cancelEscalation(alert.id);
+      if (!expanded.isCurrent()) return;
       message.success(t("alertCenter.messageEscalationCancelled"));
-      actionRef.current?.reload();
-      void fetchGroupedAlerts();
+      refreshAfterMutation(alert);
     } catch {
       message.error(t("common.operationFailed"));
     } finally {
@@ -558,7 +560,7 @@ const AlertCenter = () => {
           />
           {record.status !== AlertStatus.RESOLVED &&
             record.status !== AlertStatus.ARCHIVED && (
-              <>
+              <PermissionGate requiredRoles={["SUPER_ADMIN", "TENANT_ADMIN"]}>
                 <TableActionButton
                   label={t("alertCenter.resolve")}
                   icon={<CheckCircleOutlined />}
@@ -594,7 +596,7 @@ const AlertCenter = () => {
                     onClick={() => handleCancelEscalation(record)}
                   />
                 )}
-              </>
+              </PermissionGate>
             )}
         </TableActions>
       ),
@@ -856,28 +858,40 @@ const AlertCenter = () => {
               scroll={{ x: 820 }}
               pagination={{
                 total: groupedTotal,
-                defaultPageSize: 20,
+                current: groupedPage,
+                pageSize: groupedSize,
                 showSizeChanger: true,
                 showTotal: (all) => `${all} ${t("threatList.items")}`,
-                onChange: (p, ps) => {
-                  void fetchGroupedAlerts(p, ps);
-                },
+                onChange: (p, ps) => setGroupedPagination({ scope: alertScopeKey, page: p, size: ps }),
               }}
               expandable={{
-                expandedRowKeys: expandedMacs,
-                onExpand: (expanded, record) => {
-                  void handleAlertExpand(expanded, record);
-                },
+                expandedRowKeys: expanded.expandedKeys,
+                onExpand: (isOpen, record) => expanded.expand(isOpen, record.attackMac),
                 expandedRowRender: (record) => {
-                  const rows = subRows[record.attackMac];
-                  if (!rows) return <Spin size="small" />;
+                  const row = expanded.rows[record.attackMac];
+                  if (!row || row.status === "loading") return <Spin size="small" />;
+                  if (row.status === "error") return (
+                    <AlertMessage type="error" message={t("common.operationFailed")} action={
+                      <Button size="small" onClick={() => void expanded.load(record.attackMac, true, row.page)}>
+                        {t("common.retry")}
+                      </Button>
+                    } />
+                  );
+                  const alerts = row.value;
                   return (
                     <Table<Alert>
                       className="tds-investigate-table tds-investigate-table--nested"
                       rowKey="id"
                       columns={subAlertColumns}
-                      dataSource={rows}
-                      pagination={false}
+                      dataSource={alerts.content}
+                      pagination={{
+                        current: alerts.number + 1,
+                        pageSize: alerts.size,
+                        total: alerts.totalElements,
+                        showSizeChanger: false,
+                        hideOnSinglePage: true,
+                        onChange: (page) => void expanded.load(record.attackMac, true, page - 1),
+                      }}
                       size="small"
                       tableLayout="fixed"
                       scroll={{ x: 874 }}

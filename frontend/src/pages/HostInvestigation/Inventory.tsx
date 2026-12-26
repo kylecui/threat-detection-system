@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { Alert, Button, Input, Select, Space, Table, Tag } from 'antd';
 import HostMacLink from '@/components/HostMacLink';
 import { useAuth } from '@/contexts/AuthContext';
@@ -22,8 +22,11 @@ export default function HostInventory() {
   const [result,setResult]=useState<{ items: HostAsset[]; hasMore: boolean }>();
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState(false);
-  const [open,setOpen]=useState(false);
-  const [note,setNote]=useState<Partial<HostNote>>();
+  const [dialog, setDialog] = useState<{ customer: string; note?: Partial<HostNote> }>();
+  useLayoutEffect(() => {
+    setOffset(0);
+    setDialog(undefined);
+  }, [customer]);
   useEffect(() => {
     const controller=new AbortController();
     setResult(undefined);
@@ -45,7 +48,7 @@ export default function HostInventory() {
       <h1>内网资产台账</h1>
       <Space wrap>
         <HostCustomerPicker scope={scope}/>
-        {canWrite && customer && <Button type="primary" onClick={() => { setNote(undefined); setOpen(true); }}>添加备注或导入</Button>}
+        {canWrite && customer && <Button type="primary" onClick={() => setDialog({ customer })}>添加备注或导入</Button>}
       </Space>
     </header>
     <Space wrap>
@@ -76,9 +79,8 @@ export default function HostInventory() {
           { title:'最近观测', dataIndex:'lastSeen', render:(value?:string) => value ? <DateTimeText value={value} /> : '—' },
           ...(canWrite ? [{ title:'操作', key:'edit', render:(_:unknown,row:HostAsset) =>
             <Button type="link" onClick={() => {
-              setNote({ kind:row.mac ? 'MAC' : 'IP', value:row.mac || row.ip,
-                name:row.assetName,tag:row.businessTag,owner:row.ownerName });
-              setOpen(true);
+              setDialog({ customer, note: { kind:row.mac ? 'MAC' : 'IP', value:row.mac || row.ip,
+                name:row.assetName,tag:row.businessTag,owner:row.ownerName } });
             }}>备注</Button> }] : []),
         ]}/>
       <Space>
@@ -86,7 +88,8 @@ export default function HostInventory() {
         <Button disabled={!result?.hasMore} onClick={() => setOffset(value=>value+40)}>下一页</Button>
       </Space>
     </>}
-    {open && canWrite && customer && <AssetNoteDialog key={customer} customer={customer} initial={note}
-      close={() => setOpen(false)} saved={() => setRevision(value=>value+1)}/>}
+    {dialog && canWrite && dialog.customer === customer && <AssetNoteDialog
+      key={dialog.customer} customer={dialog.customer} initial={dialog.note}
+      close={() => setDialog(undefined)} saved={() => setRevision(value=>value+1)}/>}
   </section>;
 }

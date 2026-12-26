@@ -5,11 +5,13 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   type ReactNode,
 } from 'react';
 import Cookies from 'js-cookie';
 import { useAuth } from './AuthContext';
 import apiClient from '@/services/api';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import type { Customer, PaginatedResponse, Tenant } from '@/types';
 
 export type ScopeMode = 'platform' | 'tenant' | 'customer';
@@ -72,8 +74,17 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
   const [tenantsError, setTenantsError] = useState<string | undefined>(undefined);
   const [customersError, setCustomersError] = useState<string | undefined>(undefined);
   const [initialized, setInitialized] = useState(false);
+  const tenantSelection = useRef<number>();
+  const customerSelection = useRef<string>();
+  const { start: startTenantRefresh, cancel: cancelTenantRefresh } = useLatestRead();
+  const { start: startCustomerRefresh, cancel: cancelCustomerRefresh } = useLatestRead();
 
   const persistTenant = useCallback((id: number | undefined) => {
+    if (tenantSelection.current !== id) {
+      cancelCustomerRefresh();
+      setLoadingCustomers(false);
+    }
+    tenantSelection.current = id;
     setTenantIdState(id);
     if (id !== undefined) {
       localStorage.setItem(TENANT_STORAGE_KEY, String(id));
@@ -82,9 +93,10 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(TENANT_STORAGE_KEY);
       Cookies.remove(TENANT_COOKIE_KEY);
     }
-  }, [isSuperAdmin]);
+  }, [cancelCustomerRefresh, isSuperAdmin]);
 
   const persistCustomer = useCallback((id: string | undefined) => {
+    customerSelection.current = id;
     setCustomerIdState(id);
     if (id) {
       localStorage.setItem(CUSTOMER_STORAGE_KEY, id);
@@ -119,9 +131,11 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
     keyword: string,
     page = 0,
     size = 20,
+    signal?: AbortSignal,
   ): Promise<PaginatedResponse<Tenant>> => {
     const response = await apiClient.get<PaginatedResponse<Tenant>>('/api/v1/tenants/search', {
       params: { keyword, page, size },
+      signal,
       skipScope: true,
       maxRetries: 1,
       suppressGlobalError: true,
@@ -134,10 +148,12 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
     keyword: string,
     page = 0,
     size = 20,
+    signal?: AbortSignal,
   ): Promise<PaginatedResponse<Customer>> => {
     const path = keyword.trim() ? '/api/v1/customers/search' : '/api/v1/customers';
     const response = await apiClient.get<PaginatedResponse<Customer>>(path, {
       params: { tenantId: targetTenantId, keyword: keyword.trim() || undefined, page, size },
+      signal,
       skipScope: true,
       maxRetries: 1,
       suppressGlobalError: true,
@@ -150,55 +166,70 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
       setTenants([]);
       return [];
     }
+    const signal = startTenantRefresh();
     setLoadingTenants(true);
     setTenantsError(undefined);
     try {
-      const page = await searchTenants('', 0, 50);
+      const page = await searchTenants('', 0, 50, signal);
+      if (signal.aborted) return [];
       const next = Array.isArray(page.content) ? page.content : [];
-      setTenants(next);
-      if (tenantId && !next.some((tenant) => tenant.id === tenantId && tenant.status === 'ACTIVE')) {
+      const selected = tenantSelection.current;
+      const listed = next.find(tenant => tenant.id === selected);
+      setTenants(previous => {
+        const retained = listed ? undefined : previous.find(tenant => tenant.id === selected);
+        return retained ? [retained, ...next] : next;
+      });
+      if (listed && !isActiveTenant(listed)) {
         persistTenant(undefined);
         persistCustomer(undefined);
         setCustomers([]);
       }
       return next;
     } catch (error) {
+      if (signal.aborted) return [];
       setTenantsError('load_failed');
       throw error;
     } finally {
-      setLoadingTenants(false);
+      if (!signal.aborted) setLoadingTenants(false);
     }
-  }, [isSuperAdmin, persistCustomer, persistTenant, searchTenants, tenantId]);
+  }, [isSuperAdmin, persistCustomer, persistTenant, searchTenants, startTenantRefresh]);
 
   const refreshCustomers = useCallback(async (requestedTenantId?: number): Promise<Customer[]> => {
-    const targetTenantId = requestedTenantId ?? tenantId ?? user?.tenantId;
-    if (!targetTenantId || (!isSuperAdmin && !isTenantAdmin)) {
-      setCustomers([]);
-      setCustomersError(undefined);
-      return [];
-    }
+    const targetTenant = requestedTenantId ?? tenantSelection.current;
+    if (!targetTenant || targetTenant !== tenantSelection.current || (!isSuperAdmin && !isTenantAdmin)) return [];
+
+    const signal = startCustomerRefresh();
     setLoadingCustomers(true);
     setCustomersError(undefined);
     try {
-      const page = await searchCustomers(targetTenantId, '', 0, 50);
+      const page = await searchCustomers(targetTenant, '', 0, 50, signal);
+      if (signal.aborted) return [];
       const next = Array.isArray(page.content) ? page.content : [];
-      setCustomers(next);
-      if (customerId && !next.some((customer) => customer.customerId === customerId && customer.status === 'ACTIVE')) {
-        persistCustomer(undefined);
-      }
+      const selected = customerSelection.current;
+      const listed = next.find(customer => customer.customerId === selected);
+      setCustomers(previous => {
+        const retained = listed ? undefined : previous.find(customer => customer.customerId === selected);
+        return retained ? [retained, ...next] : next;
+      });
+      if (listed && listed.status !== 'ACTIVE') persistCustomer(undefined);
       return next;
     } catch (error) {
+      if (signal.aborted) return [];
       setCustomersError('load_failed');
       throw error;
     } finally {
-      setLoadingCustomers(false);
+      if (!signal.aborted) setLoadingCustomers(false);
     }
-  }, [customerId, isSuperAdmin, isTenantAdmin, persistCustomer, searchCustomers, tenantId, user?.tenantId]);
+  }, [isSuperAdmin, isTenantAdmin, persistCustomer, searchCustomers, startCustomerRefresh]);
 
   useEffect(() => {
     let cancelled = false;
 
     const initializeScope = async () => {
+      cancelTenantRefresh();
+      cancelCustomerRefresh();
+      setLoadingTenants(false);
+      setLoadingCustomers(false);
       setInitialized(false);
       setTenantsError(undefined);
       setCustomersError(undefined);
@@ -263,6 +294,13 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
           localStorage.removeItem('customer_id');
           const fixedTenantId = user.tenantId;
           const customerCookieId = getCustomerCookieValue();
+          persistTenant(fixedTenantId);
+          customerSelection.current = undefined;
+          setCustomerIdState(undefined);
+          localStorage.removeItem(CUSTOMER_STORAGE_KEY);
+          setTenants([]);
+          setCustomers([]);
+          Cookies.remove(TENANT_COOKIE_KEY);
           let nextCustomers: Customer[] = [];
           if (fixedTenantId !== undefined) {
             const customerPage = await searchCustomers(fixedTenantId, '', 0, 50);
@@ -285,9 +323,7 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
           if (cancelled) return;
           setTenants([]);
           setCustomers(nextCustomers);
-          persistTenant(fixedTenantId);
           persistCustomer(selectedCustomerId);
-          Cookies.remove(TENANT_COOKIE_KEY);
         } else {
           if (cancelled) return;
           setTenants([]);
@@ -301,7 +337,9 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         if (isSuperAdmin) setTenantsError('load_failed');
         if (isSuperAdmin || isTenantAdmin) setCustomersError('load_failed');
-        if (!isSuperAdmin && !isTenantAdmin) {
+        if (isTenantAdmin) {
+          persistTenant(user.tenantId);
+        } else if (!isSuperAdmin) {
           persistTenant(user.tenantId);
           persistCustomer(user.customerId);
         }
@@ -312,7 +350,8 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
 
     void initializeScope();
     return () => { cancelled = true; };
-  }, [user, isSuperAdmin, isTenantAdmin, persistCustomer, persistTenant, searchCustomers, searchTenants]);
+  }, [user, isSuperAdmin, isTenantAdmin, persistCustomer, persistTenant, searchCustomers, searchTenants,
+    cancelCustomerRefresh, cancelTenantRefresh]);
 
   const effectiveCustomerId = isSuperAdmin || isTenantAdmin ? customerId : user?.customerId;
   const scopeMode = useMemo<ScopeMode>(() => {

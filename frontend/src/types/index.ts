@@ -629,6 +629,7 @@ export interface ThreatQueryFilter extends PaginationParams {
 /** 告警查询过滤器 */
 export interface AlertQueryFilter {
   customerId?: string;
+  attackMac?: string;
   status?: AlertStatus;
   severity?: AlertSeverity;
   startTime?: string;

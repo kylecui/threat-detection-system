@@ -1,7 +1,8 @@
 import HostMacLink from '@/components/HostMacLink';
 import { readWithCache } from '@/services/readCache';
 import { useLatestRead } from '@/hooks/useLatestRead';
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useScopedExpandedRows } from '@/hooks/useScopedExpandedRows';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
   Button,
   Alert,
@@ -141,7 +142,7 @@ const ThreatList = () => {
     [t],
   );
   const screens = Grid.useBreakpoint();
-  const { effectiveCustomerId, initialized } = useScope();
+  const { effectiveCustomerId, initialized, tenantId } = useScope();
   const { isSuperAdmin } = usePermission();
   const isDevMode = useMemo(() => {
     if (!isSuperAdmin) return false;
@@ -174,10 +175,9 @@ const ThreatList = () => {
   const [groupedData, setGroupedData] = useState<GroupedThreatResponse[]>([]);
   const [groupedTotal, setGroupedTotal] = useState(0);
   const [groupedLoading, setGroupedLoading] = useState(false);
-  const [expandedMacs, setExpandedMacs] = useState<string[]>([]);
-  const [subRows, setSubRows] = useState<Record<string, ThreatAssessment[]>>(
-    {},
-  );
+  const [groupedPagination, setGroupedPagination] = useState({
+    filter: '', page: DEFAULT_PAGE, size: DEFAULT_PAGE_SIZE,
+  });
 
   // ─────────────────────────────────────────────────────────────
   // 筛选状态
@@ -221,19 +221,11 @@ const ThreatList = () => {
   // 查询参数构建
   // ─────────────────────────────────────────────────────────────
   const filterTimezone = timeRangeFilter?.[0] && timeRangeFilter[1] ? timezone : undefined;
-  const queryFilter = useMemo<ThreatQueryFilter>(() => {
-    const filter: ThreatQueryFilter = {
-      customer_id: effectiveCustomerId,
-      page: page - 1,
-      size: pageSize,
-    };
+  const groupedFilters = useMemo(() => {
+    const filter: Omit<ThreatQueryFilter, 'page' | 'size'> = { customer_id: effectiveCustomerId };
 
     if (threatLevelFilter !== "ALL") {
       filter.threat_level = threatLevelFilter;
-    }
-
-    if (detectionTierFilter !== "ALL") {
-      filter.detection_tier = detectionTierFilter;
     }
 
     if (filterTimezone && timeRangeFilter?.[0] && timeRangeFilter[1]) {
@@ -248,15 +240,31 @@ const ThreatList = () => {
 
     return filter;
   }, [
-    effectiveCustomerId,
-    page,
-    pageSize,
-    threatLevelFilter,
-    detectionTierFilter,
-    timeRangeFilter,
-    filterTimezone,
-    debouncedAttackMac,
+    effectiveCustomerId, threatLevelFilter, timeRangeFilter, filterTimezone, debouncedAttackMac,
   ]);
+  const queryFilter = useMemo<ThreatQueryFilter>(() => ({
+    ...groupedFilters,
+    page: page - 1,
+    size: pageSize,
+    ...(detectionTierFilter === "ALL" ? {} : { detection_tier: detectionTierFilter }),
+  }), [groupedFilters, page, pageSize, detectionTierFilter]);
+
+  const groupedFilterKey = JSON.stringify([tenantId, groupedFilters]);
+  const groupedPage = groupedPagination.filter === groupedFilterKey ? groupedPagination.page : DEFAULT_PAGE;
+  const groupedSize = groupedPagination.size;
+
+  useEffect(() => {
+    setGroupedPagination(previous => previous.filter === groupedFilterKey
+      ? previous
+      : { ...previous, filter: groupedFilterKey, page: DEFAULT_PAGE });
+  }, [groupedFilterKey]);
+
+  const expanded = useScopedExpandedRows(
+    JSON.stringify([groupedFilterKey, viewMode]),
+    async (mac, signal) => (await threatService.getThreatList({
+      ...groupedFilters, attack_mac: mac, page: 0, size: 100,
+    }, signal)).content,
+  );
 
   // ─────────────────────────────────────────────────────────────
   // 数据加载
@@ -293,7 +301,7 @@ const ThreatList = () => {
   }, [effectiveCustomerId, initialized, queryFilter, startDetail, t, viewMode]);
 
   const fetchGroupedData = useCallback(
-    async (p = 1, ps = DEFAULT_PAGE_SIZE) => {
+    async () => {
       const signal = startGrouped();
       if (!effectiveCustomerId || !initialized) {
         setGroupedData([]);
@@ -311,7 +319,7 @@ const ThreatList = () => {
       setGroupedLoading(true);
       setGroupedData([]);
       setGroupedTotal(0);
-      const filter = { customer_id: effectiveCustomerId, page: p - 1, size: ps };
+      const filter = { ...groupedFilters, page: groupedPage - 1, size: groupedSize };
       try {
         apply(await readWithCache('threat-grouped', filter,
           requestSignal => threatService.getGroupedThreats(filter, requestSignal), { onCached: apply, signal }));
@@ -321,7 +329,7 @@ const ThreatList = () => {
         if (!signal.aborted) setGroupedLoading(false);
       }
     },
-    [effectiveCustomerId, initialized, startGrouped, t],
+    [effectiveCustomerId, groupedFilters, groupedPage, groupedSize, initialized, startGrouped, t],
   );
 
   useEffect(() => {
@@ -329,7 +337,7 @@ const ThreatList = () => {
     return cancelDetail;
   }, [loadThreats, cancelDetail]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (viewMode === "grouped") {
       void fetchGroupedData();
     }
@@ -384,7 +392,7 @@ const ThreatList = () => {
   // 单条删除与批量删除
   // ─────────────────────────────────────────────────────────────
   const handleDelete = useCallback(
-    (id: number) => {
+    (id: number, attackMac: string) => {
       Modal.confirm({
         title: t("common.confirmDelete"),
         icon: <ExclamationCircleOutlined />,
@@ -394,7 +402,9 @@ const ThreatList = () => {
         cancelText: t("common.cancel"),
         onOk: async () => {
           try {
+            if (!expanded.isCurrent()) return;
             await threatService.deleteThreat(id);
+            if (!expanded.isCurrent()) return;
             message.success(t("common.deleteSuccess"));
 
             if (activeThreatId === id) {
@@ -402,14 +412,18 @@ const ThreatList = () => {
             }
 
             setSelectedRowKeys((prev) => prev.filter((key) => key !== id));
-            await loadThreats();
+            if (viewMode === "grouped") {
+              await Promise.all([fetchGroupedData(), expanded.load(attackMac, true)]);
+            } else {
+              await loadThreats();
+            }
           } catch {
             message.error(t("common.deleteFailed"));
           }
         },
       });
     },
-    [activeThreatId, closeDetailDrawer, loadThreats, t],
+    [activeThreatId, closeDetailDrawer, expanded, fetchGroupedData, loadThreats, t, viewMode],
   );
 
   const handleBatchDelete = useCallback(() => {
@@ -451,26 +465,30 @@ const ThreatList = () => {
   // 导出逻辑（当前页）
   // ─────────────────────────────────────────────────────────────
   const exportCsv = useCallback(() => {
-    if (threats.length === 0) {
+    if ((viewMode === "grouped" ? groupedData : threats).length === 0) {
       message.warning(t("threatList.noExportDataCurrentPage"));
       return;
     }
 
-    const csv = threatService.exportThreatsToCsv(threats, timezone);
+    const csv = viewMode === "grouped"
+      ? threatService.exportGroupedThreatsToCsv(groupedData, timezone)
+      : threatService.exportThreatsToCsv(threats, timezone);
     triggerBlobDownload(csv, exportFileName(timezone, "csv"), "text/csv;charset=utf-8;");
     message.success(t("threatList.csvExportSuccess"));
-  }, [threats, t, timezone]);
+  }, [groupedData, threats, t, timezone, viewMode]);
 
   const exportJson = useCallback(() => {
-    if (threats.length === 0) {
+    if ((viewMode === "grouped" ? groupedData : threats).length === 0) {
       message.warning(t("threatList.noExportDataCurrentPage"));
       return;
     }
 
-    const json = threatService.exportThreatsToJson(threats, timezone);
+    const json = viewMode === "grouped"
+      ? threatService.exportGroupedThreatsToJson(groupedData, timezone)
+      : threatService.exportThreatsToJson(threats, timezone);
     triggerBlobDownload(json, exportFileName(timezone, "json"), "application/json;charset=utf-8;");
     message.success(t("threatList.jsonExportSuccess"));
-  }, [threats, t, timezone]);
+  }, [groupedData, threats, t, timezone, viewMode]);
 
   // ─────────────────────────────────────────────────────────────
   // 筛选重置
@@ -526,31 +544,6 @@ const ThreatList = () => {
       );
     },
     [t],
-  );
-
-  const handleExpand = useCallback(
-    async (expanded: boolean, record: GroupedThreatResponse) => {
-      if (!expanded) {
-        setExpandedMacs((prev) => prev.filter((m) => m !== record.attackMac));
-        return;
-      }
-      setExpandedMacs((prev) =>
-        prev.includes(record.attackMac) ? prev : [...prev, record.attackMac],
-      );
-      if (subRows[record.attackMac]) return;
-      try {
-        const result = await threatService.getThreatList({
-          customer_id: record.customerId,
-          attack_mac: record.attackMac,
-          page: 0,
-          size: 100,
-        });
-        setSubRows((prev) => ({ ...prev, [record.attackMac]: result.content }));
-      } catch {
-        message.error(t("threatList.messageLoadFailed"));
-      }
-    },
-    [subRows, t],
   );
 
   // ─────────────────────────────────────────────────────────────
@@ -679,7 +672,7 @@ const ThreatList = () => {
               icon={<DeleteOutlined />}
               onClick={(event) => {
                 event.stopPropagation();
-                handleDelete(record.id);
+                handleDelete(record.id, record.attackMac);
               }}
             >
               {t("common.delete")}
@@ -994,28 +987,32 @@ const ThreatList = () => {
               scroll={{ x: 944 }}
               pagination={{
                 total: groupedTotal,
-                defaultPageSize: DEFAULT_PAGE_SIZE,
+                current: groupedPage,
+                pageSize: groupedSize,
                 showSizeChanger: true,
                 showTotal: (all) => `${all} ${t("threatList.items")}`,
-                onChange: (p, ps) => {
-                  void fetchGroupedData(p, ps);
-                },
+                onChange: (p, ps) => setGroupedPagination({ filter: groupedFilterKey, page: p, size: ps }),
               }}
               expandable={{
                 columnWidth: 48,
-                expandedRowKeys: expandedMacs,
-                onExpand: (expanded, record) => {
-                  void handleExpand(expanded, record);
-                },
+                expandedRowKeys: expanded.expandedKeys,
+                onExpand: (isOpen, record) => expanded.expand(isOpen, record.attackMac),
                 expandedRowRender: (record) => {
-                  const rows = subRows[record.attackMac];
-                  if (!rows) return <Spin size="small" />;
+                  const row = expanded.rows[record.attackMac];
+                  if (!row || row.status === "loading") return <Spin size="small" />;
+                  if (row.status === "error") return (
+                    <Alert type="error" message={t("threatList.messageLoadFailed")} action={
+                      <Button size="small" onClick={() => void expanded.load(record.attackMac, true)}>
+                        {t("common.retry")}
+                      </Button>
+                    } />
+                  );
                   return (
                     <Table<ThreatAssessment>
                       className="tds-threat-list-table tds-threat-list-table--nested"
                       rowKey="id"
                       columns={columns}
-                      dataSource={rows}
+                      dataSource={row.value}
                       pagination={false}
                       size="small"
                       tableLayout="fixed"
@@ -1320,7 +1317,7 @@ const ThreatList = () => {
                     id: activeThreatDetail.id,
                   })}
                   icon={<DeleteOutlined />}
-                  onClick={() => handleDelete(activeThreatDetail.id)}
+                  onClick={() => handleDelete(activeThreatDetail.id, activeThreatDetail.attackMac)}
                 >
                   {t("threatList.deleteThisRecord")}
                 </Button>

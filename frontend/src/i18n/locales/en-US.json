@@ -135,6 +135,7 @@
     "savePreference": "Save Preferences",
     "fromName": "Sender Name",
     "validationFromAddress": "Please enter sender address",
+    "preferenceLoadFailed": "Could not load notification settings for this customer",
     "preferenceSaveFailed": "Failed to save notification preferences",
     "smtpSaveFailed": "Failed to save SMTP configuration",
     "smtpAlert": "SMTP configuration can only be modified by Super Admins and Tenant Admins, and applies to system-level email sending.",

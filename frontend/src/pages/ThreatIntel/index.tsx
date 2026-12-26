@@ -41,6 +41,7 @@ import { getConfigsByCategory } from "@/services/config";
 import SemanticStatusTag, {
   type SemanticStatusTone,
 } from "@/components/SemanticStatusTag";
+import { usePermission } from '@/hooks/usePermission';
 import TableActionButton from "@/components/TableActionButton";
 import TableActions from "@/components/TableActions";
 import TableCellText from "@/components/TableCellText";
@@ -67,6 +68,8 @@ function isFeedPollable(feed: ThreatFeed): boolean {
 const ThreatIntel = () => {
   const { t } = useTranslation();
   const indicatorTableToolbar = useProTableToolbar();
+  const { isSuperAdmin, isTenantAdmin } = usePermission();
+  const canWrite = isSuperAdmin || isTenantAdmin;
   const actionRef = useRef<ActionType>();
   const [statistics, setStatistics] = useState<IntelStatistics | null>(null);
   const [lookupIp, setLookupIp] = useState("");
@@ -295,7 +298,7 @@ const ThreatIntel = () => {
       key: "actions",
       fixed: "right",
       search: false,
-      render: (_, record) => (
+      render: (_, record) => canWrite && (
         <TableActions label={t("common.actions")}>
           <TableActionButton
             label={t("threatIntel.recordSighting")}
@@ -380,7 +383,7 @@ const ThreatIntel = () => {
       key: "enabled",
       width: 76,
       align: "center",
-      render: (enabled: boolean, record: ThreatFeed) => (
+      render: (enabled: boolean, record: ThreatFeed) => canWrite ? (
         <Switch
           checked={enabled}
           loading={updatingFeedId === record.id}
@@ -388,7 +391,7 @@ const ThreatIntel = () => {
           aria-label={t("threatIntel.toggleFeed", { name: record.feedName })}
           onChange={(checked) => void handleFeedEnabledChange(record, checked)}
         />
-      ),
+      ) : <Tag color={enabled ? "green" : undefined}>{t(enabled ? "common.enabled" : "common.disabled")}</Tag>,
     },
     {
       title: t("threatIntel.indicatorCount"),
@@ -476,6 +479,7 @@ const ThreatIntel = () => {
           );
         }
 
+        if (!canWrite) return null;
         const button = (
           <TableActionButton
             label={t("threatIntel.poll")}

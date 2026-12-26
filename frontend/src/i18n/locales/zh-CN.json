@@ -135,6 +135,7 @@
     "savePreference": "保存偏好",
     "fromName": "发件人名称",
     "validationFromAddress": "请输入发件人地址",
+    "preferenceLoadFailed": "无法加载当前客户的通知配置",
     "preferenceSaveFailed": "保存通知偏好失败",
     "smtpSaveFailed": "保存 SMTP 配置失败",
     "smtpAlert": "SMTP 配置仅超级管理员和租户管理员可修改，适用于系统级邮件发送。",

@@ -526,26 +526,28 @@ public class ThreatQueryService {
     /**
      * 获取按设备分组的威胁评估列表
      */
-    public Page<GroupedThreatResponse> getGroupedAssessmentList(String customerId, int page, int size) {
-        Pageable pageable = PageRequest.of(page, size);
-        List<Object[]> rows = repository.findGroupedByCustomerId(customerId, pageable);
-        if (rows.isEmpty() && page > 0) {
-            return new PageImpl<>(List.of(), pageable, repository.countGroupedForCustomers(List.of(customerId)));
-        }
-        return groupedPage(rows, pageable);
+    public Page<GroupedThreatResponse> getGroupedAssessmentList(String customerId, int page, int size,
+                                                                  String threatLevel, Instant start, Instant end,
+                                                                  String attackMac) {
+        String level = threatLevel == null || threatLevel.isBlank() ? null : threatLevel.trim();
+        String mac = attackMac == null || attackMac.isBlank() ? null : attackMac.trim();
+        return getGroupedAssessments(List.of(customerId), page, size, level, start, end, mac);
     }
 
-    /**
-     * 获取多客户按设备分组的威胁评估列表
-     */
     public Page<GroupedThreatResponse> getTenantGroupedAssessmentList(List<String> customerIds, int page, int size) {
+        return getGroupedAssessments(customerIds, page, size, null, null, null, null);
+    }
+
+    private Page<GroupedThreatResponse> getGroupedAssessments(List<String> customerIds, int page, int size,
+                                                               String level, Instant start, Instant end, String mac) {
         Pageable pageable = PageRequest.of(page, size);
         if (customerIds == null || customerIds.isEmpty()) {
             return Page.empty(pageable);
         }
-        List<Object[]> rows = repository.findGroupedByCustomerIds(customerIds, pageable);
+        List<Object[]> rows = repository.findGroupedByCustomerIds(customerIds, level, start, end, mac, pageable);
         if (rows.isEmpty() && page > 0) {
-            return new PageImpl<>(List.of(), pageable, repository.countGroupedForCustomers(customerIds));
+            long total = repository.countGroupedForCustomers(customerIds, level, start, end, mac);
+            return new PageImpl<>(List.of(), pageable, total);
         }
         return groupedPage(rows, pageable);
     }

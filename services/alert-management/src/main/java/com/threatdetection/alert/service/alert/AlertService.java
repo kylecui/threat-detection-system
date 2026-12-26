@@ -169,6 +169,15 @@ public class AlertService {
         return alertRepository.save(alert);
     }
 
+    public Page<Alert> findAlerts(String customerId, AlertStatus status, AlertSeverity severity,
+                                 LocalDateTime start, LocalDateTime end, String attackMac, Pageable pageable) {
+        if (attackMac == null || attackMac.isBlank()) {
+            return findAlerts(customerId, status, severity, start, end, pageable);
+        }
+        return alertRepository.findAlertsByMac(customerId, status == null ? null : status.name(),
+                severity == null ? null : severity.name(), start, end, attackMac.trim(), pageable);
+    }
+
     /**
      * 查找告警（分页）
      */
@@ -288,9 +297,10 @@ public class AlertService {
     }
 
     public Page<Alert> findAlertsForTenant(Long tenant,String customer,AlertStatus status,AlertSeverity severity,
-                                            LocalDateTime start,LocalDateTime end,Pageable pageable) {
-        return alertRepository.findForTenant(tenant,customer,status==null ? null : status.name(),
-                severity==null ? null : severity.name(),start,end,pageable);
+                                            LocalDateTime start, LocalDateTime end, String attackMac, Pageable pageable) {
+        String mac = attackMac == null || attackMac.isBlank() ? null : attackMac.trim();
+        return alertRepository.findForTenant(tenant, customer, status == null ? null : status.name(),
+                severity == null ? null : severity.name(), start, end, mac, pageable);
     }
 
     public Page<GroupedAlertResponse> findGroupedAlertsForTenant(Long tenant,String customer,String status,int page,int size) {
