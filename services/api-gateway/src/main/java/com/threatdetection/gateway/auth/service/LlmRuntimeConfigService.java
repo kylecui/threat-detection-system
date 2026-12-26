@@ -77,6 +77,7 @@ public class LlmRuntimeConfigService {
 
         if (providerId != null) {
             return providerRepository.findById(providerId)
+                    .filter(provider -> LlmProviderAccess.canUse(provider, userId, tenantId))
                     .filter(provider -> Boolean.TRUE.equals(provider.getEnabled()))
                     .map(provider -> fromProvider(provider, source, userId, customerId, tenantId))
                     .defaultIfEmpty(unavailable(source + "_unavailable", userId, customerId, tenantId));

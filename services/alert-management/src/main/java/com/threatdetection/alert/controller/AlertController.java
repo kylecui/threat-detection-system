@@ -98,7 +98,10 @@ public class AlertController {
     @Operation(summary = "Get alert by ID", description = "Retrieve a specific alert by its ID")
     public ResponseEntity<?> getAlert(
             @Parameter(description = "Alert ID")
-            @PathVariable Long id) {
+            @PathVariable Long id,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
         logger.info("Fetching alert with ID: {}", id);
         try {
             Optional<Alert> alert = alertService.findById(id);
@@ -106,6 +109,7 @@ public class AlertController {
                 logger.warn("Alert not found: {}", id);
                 return ResponseEntity.notFound().build();
             }
+            if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
             return ResponseEntity.ok(alert.get());
         } catch (Exception e) {
             logger.error("Error fetching alert: {}", id, e);
@@ -181,8 +185,12 @@ public class AlertController {
     @Operation(summary = "更新告警状态", description = "更新告警的状态")
     public ResponseEntity<Alert> updateAlertStatus(
             @Parameter(description = "告警ID") @PathVariable Long id,
-            @Parameter(description = "新状态") @RequestParam AlertStatus status) {
+            @Parameter(description = "新状态") @RequestParam AlertStatus status,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
 
+        if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
         logger.info("Updating alert {} status to {}", id, status);
 
         Alert updatedAlert = alertService.updateStatus(id, status);
@@ -196,8 +204,12 @@ public class AlertController {
     @Operation(summary = "解决告警", description = "标记告警为已解决")
     public ResponseEntity<Alert> resolveAlert(
             @Parameter(description = "告警ID") @PathVariable Long id,
-            @Valid @RequestBody ResolveAlertRequest request) {
+            @Valid @RequestBody ResolveAlertRequest request,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
 
+        if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
         logger.info("Resolving alert {} by {}", id, request.getResolvedBy());
 
         Alert resolvedAlert = alertService.resolveAlert(id, request.getResolution(), request.getResolvedBy());
@@ -211,8 +223,12 @@ public class AlertController {
     @Operation(summary = "分配告警", description = "将告警分配给指定人员")
     public ResponseEntity<Alert> assignAlert(
             @Parameter(description = "告警ID") @PathVariable Long id,
-            @Valid @RequestBody AssignAlertRequest request) {
+            @Valid @RequestBody AssignAlertRequest request,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
 
+        if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
         logger.info("Assigning alert {} to {}", id, request.getAssignedTo());
 
         Alert assignedAlert = alertService.assignAlert(id, request.getAssignedTo());
@@ -226,8 +242,12 @@ public class AlertController {
     @Operation(summary = "提级处理告警", description = "提高告警的处置层级")
     public ResponseEntity<Alert> escalateAlert(
             @Parameter(description = "告警ID") @PathVariable Long id,
-            @Valid @RequestBody EscalateAlertRequest request) {
+            @Valid @RequestBody EscalateAlertRequest request,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
 
+        if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
         logger.info("Manually escalating alert {}: {}", id, request.getReason());
 
         Alert escalatedAlert = escalationService.manuallyEscalateAlert(id, request.getReason());
@@ -240,8 +260,12 @@ public class AlertController {
     @PostMapping("/{id}/cancel-escalation")
     @Operation(summary = "取消升级", description = "取消告警的升级状态")
     public ResponseEntity<Alert> cancelEscalation(
-            @Parameter(description = "告警ID") @PathVariable Long id) {
+            @Parameter(description = "告警ID") @PathVariable Long id,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
 
+        if (!canAccess(id, roles, customerId, tenantId)) return ResponseEntity.status(403).build();
         logger.info("Canceling escalation for alert {}", id);
 
         Alert alert = escalationService.cancelEscalation(id);
@@ -253,7 +277,8 @@ public class AlertController {
      */
     @GetMapping("/analytics")
     @Operation(summary = "告警统计", description = "获取告警的统计信息")
-    public ResponseEntity<AlertStatistics> getAlertAnalytics() {
+    public ResponseEntity<AlertStatistics> getAlertAnalytics(@RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles) {
+        if (!isSuperAdmin(roles)) return ResponseEntity.status(403).build();
         AlertStatistics stats = alertService.getAlertStatistics();
         return ResponseEntity.ok(stats);
     }
@@ -263,7 +288,8 @@ public class AlertController {
      */
     @GetMapping("/notifications/analytics")
     @Operation(summary = "通知统计", description = "获取通知的统计信息")
-    public ResponseEntity<NotificationStatistics> getNotificationAnalytics() {
+    public ResponseEntity<NotificationStatistics> getNotificationAnalytics(@RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles) {
+        if (!isSuperAdmin(roles)) return ResponseEntity.status(403).build();
         NotificationStatistics stats = notificationService.getNotificationStatistics();
         return ResponseEntity.ok(stats);
     }
@@ -273,7 +299,8 @@ public class AlertController {
      */
     @GetMapping("/escalations/analytics")
     @Operation(summary = "升级统计", description = "获取告警升级的统计信息")
-    public ResponseEntity<EscalationStatistics> getEscalationAnalytics() {
+    public ResponseEntity<EscalationStatistics> getEscalationAnalytics(@RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles) {
+        if (!isSuperAdmin(roles)) return ResponseEntity.status(403).build();
         EscalationStatistics stats = escalationService.getEscalationStatistics();
         return ResponseEntity.ok(stats);
     }
@@ -284,7 +311,9 @@ public class AlertController {
     @PostMapping("/notify/email")
     @Operation(summary = "发送邮件通知", description = "手动发送邮件通知")
     public ResponseEntity<Map<String, Object>> sendEmailNotification(
-            @Valid @RequestBody SendEmailRequest request) {
+            @Valid @RequestBody SendEmailRequest request,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles) {
+        if (!isSuperAdmin(roles)) return ResponseEntity.status(403).build();
 
         logger.info("Sending manual email notification to: {}", request.getRecipient());
 
@@ -332,7 +361,9 @@ public class AlertController {
     @PostMapping("/archive")
     @Operation(summary = "归档旧告警", description = "将指定天数前的已解决告警归档")
     public ResponseEntity<Map<String, Integer>> archiveOldAlerts(
-            @Parameter(description = "天数") @RequestParam(defaultValue = "30") @Min(1) int daysOld) {
+            @Parameter(description = "天数") @RequestParam(defaultValue = "30") @Min(1) int daysOld,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles) {
+        if (!isSuperAdmin(roles)) return ResponseEntity.status(403).build();
 
         logger.info("Archiving alerts older than {} days", daysOld);
 
@@ -345,6 +376,18 @@ public class AlertController {
     }
 
     // 请求DTO类
+    private boolean canAccess(Long id, String roles, String customerId, Long tenantId) {
+        var callerRoles = List.of(roles.split(","));
+        if (callerRoles.contains("SUPER_ADMIN")) return true;
+        if (callerRoles.contains("TENANT_ADMIN")) return alertService.belongsToTenant(id, tenantId, customerId);
+        return (callerRoles.contains("CUSTOMER_ADMIN") || callerRoles.contains("CUSTOMER_USER"))
+                && alertService.belongsToCustomer(id, customerId);
+    }
+
+    private boolean isSuperAdmin(String roles) {
+        return List.of(roles.split(",")).contains("SUPER_ADMIN");
+    }
+
     public static class ResolveAlertRequest {
         @NotBlank
         @jakarta.validation.constraints.Size(max = 1000)

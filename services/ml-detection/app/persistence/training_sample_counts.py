@@ -7,6 +7,20 @@ import psycopg2
 SAMPLE_WINDOW_DAYS = 30
 
 
+def customer_belongs_to_tenant(database_url: str, customer_id: str, tenant_id: int, timeout_ms: int) -> bool:
+    with closing(psycopg2.connect(
+        database_url,
+        connect_timeout=2,
+        options=f"-c statement_timeout={timeout_ms}",
+    )) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT EXISTS (SELECT 1 FROM customers WHERE customer_id = %s AND tenant_id = %s)",
+                (customer_id, tenant_id),
+            )
+            return bool(cursor.fetchone()[0])
+
+
 def count_training_samples(
     database_url: str,
     customer_id: str | None,

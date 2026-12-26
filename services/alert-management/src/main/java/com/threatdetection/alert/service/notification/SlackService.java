@@ -3,9 +3,11 @@ package com.threatdetection.alert.service.notification;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import java.time.Duration;
+import java.util.Map;
 
 /**
  * Slack通知服务
@@ -15,7 +17,7 @@ import org.springframework.web.client.RestTemplate;
 @Slf4j
 public class SlackService {
 
-    private final RestTemplate smsRestTemplate; // 重用SMS配置中的RestTemplate
+    private final WebClient.Builder webClientBuilder;
 
     @Value("${slack.webhook.url:}")
     private String slackWebhookUrl;
@@ -28,30 +30,12 @@ public class SlackService {
      */
     public SlackResult sendMessage(String webhookUrl, String message) {
         try {
-            String payload = createSlackPayload(message);
-
-            org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-
-            org.springframework.http.HttpEntity<String> request = new org.springframework.http.HttpEntity<>(payload, headers);
-
-            org.springframework.http.ResponseEntity<String> response = smsRestTemplate.postForEntity(
-                    webhookUrl,
-                    request,
-                    String.class
-            );
-
-            if (response.getStatusCode().is2xxSuccessful()) {
-                log.debug("Slack message sent successfully to webhook");
-                return SlackResult.success();
-            } else {
-                log.error("Failed to send Slack message. Status: {}", response.getStatusCode());
-                return SlackResult.failure("HTTP " + response.getStatusCode());
-            }
-
-        } catch (Exception e) {
-            log.error("Error sending Slack message: {}", e.getMessage(), e);
-            return SlackResult.failure(e.getMessage());
+            WebhookClient.post(webClientBuilder, webhookUrl, Map.of("text", message), Map.of(), null)
+                    .block(Duration.ofSeconds(10));
+            return SlackResult.success();
+        } catch (Exception error) {
+            log.warn("Slack webhook delivery failed");
+            return SlackResult.failure("Webhook delivery failed");
         }
     }
 
@@ -75,16 +59,6 @@ public class SlackService {
         return slackWebhookUrl != null && !slackWebhookUrl.isEmpty();
     }
 
-    /**
-     * 创建Slack消息负载
-     */
-    private String createSlackPayload(String message) {
-        return String.format("{\"text\":\"%s\"}", message.replace("\"", "\\\"").replace("\n", "\\n"));
-    }
-
-    /**
-     * Slack发送结果
-     */
     public static class SlackResult {
         private final boolean success;
         private final String errorMessage;

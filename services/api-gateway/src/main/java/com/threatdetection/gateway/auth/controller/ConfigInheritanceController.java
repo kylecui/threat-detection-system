@@ -3,6 +3,7 @@ package com.threatdetection.gateway.auth.controller;
 import com.threatdetection.gateway.auth.entity.ConfigInheritance;
 import com.threatdetection.gateway.auth.repository.ConfigInheritanceRepository;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
+import com.threatdetection.gateway.auth.service.CustomerScope;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -25,6 +26,7 @@ public class ConfigInheritanceController {
 
     private final ConfigInheritanceRepository configInheritanceRepository;
     private final JwtTokenProvider jwtTokenProvider;
+    private final CustomerScope customerScope;
 
     @GetMapping("/{entityType}/{entityId}")
     public Mono<ResponseEntity<List<Map<String, Object>>>> getEntityLocks(
@@ -32,15 +34,11 @@ public class ConfigInheritanceController {
             @PathVariable Long entityId,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireEntityScope(caller, entityType, entityId))
                 .flatMap(caller -> {
                     if (!isValidEntityType(entityType)) {
                         return Mono.just(ResponseEntity.badRequest().<List<Map<String, Object>>>build());
                     }
-                    if (!canManageEntity(caller, entityType)) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                .<List<Map<String, Object>>>build());
-                    }
-
                     return configInheritanceRepository.findByEntityTypeAndEntityId(entityType, entityId)
                             .map(ci -> Map.<String, Object>of(
                                     "configType", ci.getConfigType(),
@@ -60,16 +58,12 @@ public class ConfigInheritanceController {
             @PathVariable String configType,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireEntityScope(caller, entityType, entityId))
                 .flatMap(caller -> {
                     if (!isValidEntityType(entityType)) {
                         return Mono.just(ResponseEntity.badRequest()
                                 .body(Map.<String, Object>of("error", "Invalid entityType")));
                     }
-                    if (!canManageEntity(caller, entityType)) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                .<Map<String, Object>>build());
-                    }
-
                     return configInheritanceRepository.findByEntityTypeAndEntityIdAndConfigType(entityType, entityId, configType)
                             .map(this::toLockMap)
                             .map(ResponseEntity::ok)
@@ -92,16 +86,12 @@ public class ConfigInheritanceController {
             @RequestBody Map<String, Object> body,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireEntityScope(caller, entityType, entityId))
                 .flatMap(caller -> {
                     if (!isValidEntityType(entityType)) {
                         return Mono.just(ResponseEntity.badRequest()
                                 .body(Map.<String, Object>of("error", "Invalid entityType")));
                     }
-                    if (!canManageEntity(caller, entityType)) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                .<Map<String, Object>>build());
-                    }
-
                     String lockMode = body.get("lockMode") instanceof String ? (String) body.get("lockMode") : null;
                     if (!isValidLockMode(lockMode)) {
                         return Mono.just(ResponseEntity.badRequest().body(Map.<String, Object>of(
@@ -145,16 +135,12 @@ public class ConfigInheritanceController {
             @PathVariable String configType,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireEntityScope(caller, entityType, entityId))
                 .flatMap(caller -> {
                     if (!isValidEntityType(entityType)) {
                         return Mono.just(ResponseEntity.badRequest()
                                 .body(Map.<String, Object>of("error", "Invalid entityType")));
                     }
-                    if (!canManageEntity(caller, entityType)) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                .<Map<String, Object>>build());
-                    }
-
                     return configInheritanceRepository.deleteByEntityTypeAndEntityIdAndConfigType(entityType, entityId, configType)
                             .then(Mono.fromCallable(() -> {
                                 log.info("Deleted config inheritance lock: entityType={}, entityId={}, configType={}, by user {}",
@@ -178,16 +164,12 @@ public class ConfigInheritanceController {
             @PathVariable Long entityId,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireEntityScope(caller, entityType, entityId))
                 .flatMap(caller -> {
                     if (!isValidEntityType(entityType)) {
                         return Mono.just(ResponseEntity.badRequest()
                                 .body(Map.<String, Object>of("error", "Invalid entityType")));
                     }
-                    if (!canManageEntity(caller, entityType)) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                .<Map<String, Object>>build());
-                    }
-
                     return configInheritanceRepository.deleteByEntityTypeAndEntityId(entityType, entityId)
                             .then(Mono.fromCallable(() -> {
                                 log.info("Deleted all config inheritance locks: entityType={}, entityId={}, by user {}",
@@ -213,14 +195,15 @@ public class ConfigInheritanceController {
                 || "independent_only".equals(lockMode);
     }
 
-    private boolean canManageEntity(CallerContext caller, String entityType) {
-        if (caller.roles.contains("SUPER_ADMIN")) {
-            return true;
+    private Mono<CallerContext> requireEntityScope(CallerContext caller, String entityType, Long entityId) {
+        if (!isValidEntityType(entityType) || caller.roles.contains("SUPER_ADMIN")) return Mono.just(caller);
+        if ("customer".equals(entityType) && caller.roles.contains("TENANT_ADMIN")) {
+            return customerScope.containsEntity(caller.tenantId, entityId)
+                    .filter(Boolean.TRUE::equals)
+                    .map(allowed -> caller)
+                    .switchIfEmpty(Mono.error(new SecurityException("Customer outside tenant")));
         }
-        if (caller.roles.contains("TENANT_ADMIN")) {
-            return "customer".equals(entityType);
-        }
-        return false;
+        return Mono.error(new SecurityException("Entity outside caller scope"));
     }
 
     private Map<String, Object> toLockMap(ConfigInheritance ci) {

@@ -1,5 +1,6 @@
 package com.threatdetection.gateway.auth.filter;
 
+import com.threatdetection.gateway.auth.service.CustomerScope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
@@ -16,11 +17,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.UriComponentsBuilder;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -64,7 +67,10 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
             new PathMethodRule("/api/v1/llm-providers/**", HttpMethod.POST),
             new PathMethodRule("/api/v1/llm-providers/**", HttpMethod.PUT),
             new PathMethodRule("/api/v1/llm-providers/**", HttpMethod.DELETE),
-            new PathMethodRule("/api/v1/customers/*/hard", HttpMethod.DELETE)
+            new PathMethodRule("/api/v1/customers/*/hard", HttpMethod.DELETE),
+            new PathMethodRule("/api/v1/threat-intel/**", HttpMethod.POST),
+            new PathMethodRule("/api/v1/threat-intel/**", HttpMethod.PUT),
+            new PathMethodRule("/api/v1/threat-intel/**", HttpMethod.DELETE)
     );
     private static final List<String> SUPER_ADMIN_ONLY_PATHS = List.of(
             // SMTP configuration and the cross-customer read/test endpoints
@@ -80,18 +86,23 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
             "/api/v1/assessment/reports",
             "/api/v1/assessment/reports/schedules/*"
     );
-    private static final Set<String> INTERNAL_ONLY_PATHS = Set.of("/api/v1/logs/ingest");
+    private static final Set<String> INTERNAL_ONLY_PATHS = Set.of(
+            "/api/v1/logs/ingest", "/api/v1/logs/batch", "/api/v1/logs/stats/reset");
     private static final String ML_DATA_READINESS_PATH = "/api/v1/ml/train/data-readiness";
 
-    private final DatabaseClient databaseClient;
+    private final CustomerScope customerScope;
 
     public RbacAuthorizationFilter(DatabaseClient databaseClient) {
-        this.databaseClient = databaseClient;
+        this.customerScope = new CustomerScope(databaseClient);
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
+        String path = exchange.getRequest().getURI().getPath().replaceFirst("/+$", "");
+        if (INTERNAL_ONLY_PATHS.contains(path)
+                && !"true".equals(exchange.getRequest().getHeaders().getFirst("X-Internal-Service"))) {
+            return forbidden(exchange.getResponse(), "Internal-only endpoint");
+        }
         if (isPublicPath(path)) {
             return chain.filter(exchange);
         }
@@ -121,10 +132,6 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
         if (isSuperAdminOnlyPath(path, method)) {
             return forbidden(exchange.getResponse(), "This endpoint requires SUPER_ADMIN role");
         }
-        if (INTERNAL_ONLY_PATHS.contains(path)
-                && !"true".equals(exchange.getRequest().getHeaders().getFirst("X-Internal-Service"))) {
-            return forbidden(exchange.getResponse(), "Internal-only endpoint");
-        }
         if (roles.contains("CUSTOMER_USER") && !roles.contains("TENANT_ADMIN")
                 && method != null && WRITE_METHODS.contains(method)) {
             return forbidden(exchange.getResponse(), "CUSTOMER_USER role has read-only access");
@@ -140,27 +147,30 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
                 return forbidden(exchange.getResponse(), "Tenant scope mismatch");
             }
 
-            if (ML_DATA_READINESS_PATH.equals(path)) {
-                var parameters = exchange.getRequest().getQueryParams();
-                String customerId = parameters.containsKey("customer_id")
-                        ? parameters.getFirst("customer_id") : parameters.getFirst("customerId");
-                if (customerId != null) {
-                    return customerBelongsToTenant(customerId, tenantId)
-                            .flatMap(allowed -> allowed
-                                    ? chain.filter(scopeRequest(exchange, customerId, tenantId))
-                                    : forbidden(exchange.getResponse(), "Customer is outside the caller tenant"));
+            var parameters = exchange.getRequest().getQueryParams();
+            Set<String> customers = new LinkedHashSet<>();
+            for (String name : List.of("customer_id", "customerId", "customer_ids")) {
+                for (String value : parameters.getOrDefault(name, List.of())) {
+                    if (value == null || !name.equals("customer_ids")) {
+                        customers.add(value == null ? "" : value);
+                    } else {
+                        customers.addAll(Arrays.asList(value.split(",", -1)));
+                    }
                 }
             }
+            String pathCustomer = extractCustomerResourceId(path);
+            if (pathCustomer != null) customers.add(pathCustomer);
 
-            String pathCustomerId = extractCustomerResourceId(path);
-            if (pathCustomerId != null) {
-                return customerBelongsToTenant(pathCustomerId, tenantId)
-                        .flatMap(allowed -> allowed
-                                ? chain.filter(scopeRequest(exchange, null, tenantId))
-                                : forbidden(exchange.getResponse(),
-                                        "Customer is outside the caller tenant"));
-            }
-            return chain.filter(scopeRequest(exchange, null, tenantId));
+            String readinessCustomer = !ML_DATA_READINESS_PATH.equals(path) ? null
+                    : parameters.containsKey("customer_id") ? parameters.getFirst("customer_id")
+                    : parameters.getFirst("customerId");
+            return Flux.fromIterable(customers)
+                    .concatMap(customer -> customer.isBlank() ? Mono.just(false)
+                            : customerScope.containsCustomer(tenantId, customer))
+                    .all(Boolean.TRUE::equals)
+                    .flatMap(allowed -> allowed
+                            ? chain.filter(scopeRequest(exchange, readinessCustomer, tenantId))
+                            : forbidden(exchange.getResponse(), "Customer is outside the caller tenant"));
         }
 
         if (roles.contains("CUSTOMER_ADMIN")) {
@@ -199,7 +209,7 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
             if (pathCustomerId != null && !tokenCustomerId.equals(pathCustomerId)) {
                 return forbidden(exchange.getResponse(), "Customer scope mismatch");
             }
-            return chain.filter(scopeRequest(exchange, tokenCustomerId, null));
+            return chain.filter(scopeRequest(exchange, tokenCustomerId, parsePositiveLong(tenantIdHeader)));
         }
 
         return chain.filter(exchange);
@@ -211,6 +221,7 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
         if (customerId != null) {
             uriBuilder.replaceQueryParam("customer_id", customerId);
             uriBuilder.replaceQueryParam("customerId", customerId);
+            uriBuilder.replaceQueryParam("customer_ids", customerId);
         }
         if (tenantId != null) {
             uriBuilder.replaceQueryParam("tenantId", tenantId);
@@ -245,17 +256,6 @@ public class RbacAuthorizationFilter implements GlobalFilter, Ordered {
         } catch (NumberFormatException ignored) {
             return null;
         }
-    }
-
-    private Mono<Boolean> customerBelongsToTenant(String customerId, Long tenantId) {
-        return databaseClient.sql(
-                        "SELECT EXISTS (SELECT 1 FROM customers " +
-                        "WHERE customer_id = :customerId AND tenant_id = :tenantId) AS allowed")
-                .bind("customerId", customerId)
-                .bind("tenantId", tenantId)
-                .map((row, metadata) -> Boolean.TRUE.equals(row.get("allowed", Boolean.class)))
-                .one()
-                .defaultIfEmpty(false);
     }
 
     private boolean isPublicPath(String path) {

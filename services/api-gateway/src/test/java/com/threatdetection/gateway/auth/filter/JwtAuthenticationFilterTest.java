@@ -87,6 +87,19 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void internalServiceIdentityIsRemovedBeforeRouting() {
+        Identity user = activeUser();
+        when(jwtTokenProvider.parseToken("valid-token")).thenReturn(baseClaims(user.userId(), user.username()));
+        when(identities.find(user.userId())).thenReturn(Mono.just(user));
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/logs/batch")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer valid-token")
+                .header("x-INTERNAL-service", "true").build());
+        AtomicReference<ServerWebExchange> captured = new AtomicReference<>();
+        filter.filter(exchange, routed -> { captured.set(routed); return Mono.empty(); }).block();
+        assertThat(captured.get().getRequest().getHeaders()).doesNotContainKey("X-Internal-Service");
+    }
+
+    @Test
     void missingAccountReturns401BeforeCallingDownstream() {
         Claims claims = baseClaims(1L, "deleted-admin");
         MockServerWebExchange exchange = authenticatedExchange("/api/v1/users");

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Dict, List, Literal, Optional, cast
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
@@ -36,7 +36,11 @@ from app.models.schemas import (
 )
 from app.monitoring.drift import DriftMonitor
 from app.persistence.db_writer import MlPredictionWriter
-from app.persistence.training_sample_counts import SAMPLE_WINDOW_DAYS, count_training_samples
+from app.persistence.training_sample_counts import (
+    SAMPLE_WINDOW_DAYS,
+    count_training_samples,
+    customer_belongs_to_tenant,
+)
 from app.serving.engine import InferenceEngine, get_engine
 from app.serving.scorer import (
     anomaly_type,
@@ -334,8 +338,46 @@ async def metrics() -> Response:
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
+async def _require_customer_scope(
+    customer: str | None, roles_header: str | None, tenant_header: str | None, caller_customer: str | None
+) -> None:
+    if roles_header is None:
+        return
+    roles = set(roles_header.split(","))
+    if "SUPER_ADMIN" in roles:
+        return
+    if not customer or customer.lower() == "global":
+        raise HTTPException(status_code=403, detail="Customer scope is required")
+
+    if "TENANT_ADMIN" in roles:
+        try:
+            tenant_id = int(tenant_header or "")
+        except ValueError:
+            tenant_id = 0
+        if tenant_id > 0:
+            try:
+                allowed = await asyncio.to_thread(
+                    customer_belongs_to_tenant,
+                    settings.database_url, customer, tenant_id, settings.data_readiness_query_timeout_ms,
+                )
+            except Exception:
+                logger.warning("Customer ownership lookup unavailable")
+                raise HTTPException(status_code=503, detail="Customer scope lookup unavailable") from None
+            if allowed:
+                return
+    elif roles.intersection({"CUSTOMER_ADMIN", "CUSTOMER_USER"}) and customer == caller_customer:
+        return
+    raise HTTPException(status_code=403, detail="Customer is outside the caller scope")
+
+
 @app.post("/api/v1/ml/detect", response_model=MlDetectionResult)
-async def detect(payload: AggregatedAttackData) -> MlDetectionResult:
+async def detect(
+    payload: AggregatedAttackData,
+    roles: Annotated[str | None, Header(alias="X-Auth-Roles")] = None,
+    tenant: Annotated[str | None, Header(alias="X-Tenant-Id")] = None,
+    customer: Annotated[str | None, Header(alias="X-Customer-Id")] = None,
+) -> MlDetectionResult:
+    await _require_customer_scope(payload.customerId, roles, tenant, customer)
     return await asyncio.to_thread(_run_inference_sync, payload)
 
 
@@ -475,7 +517,13 @@ def _run_training(
 
 
 @app.post("/api/v1/ml/train")
-async def trigger_training(req: TrainRequest = TrainRequest()) -> dict[str, object]:
+async def trigger_training(
+    req: TrainRequest = TrainRequest(),
+    roles: Annotated[str | None, Header(alias="X-Auth-Roles")] = None,
+    tenant: Annotated[str | None, Header(alias="X-Tenant-Id")] = None,
+    customer: Annotated[str | None, Header(alias="X-Customer-Id")] = None,
+) -> dict[str, object]:
+    await _require_customer_scope(req.customerId, roles, tenant, customer)
     if _training_state.training:
         return {"status": "already_running", "tiers": _training_state.tiers}
 

@@ -44,7 +44,7 @@ public class JwtAuthenticationFilter implements WebFilter {
             "/fallback/customer-management", "/fallback/data-ingestion",
             "/fallback/threat-assessment", "/fallback/alert-management");
     private static final List<String> IDENTITY_HEADERS = List.of(
-            "X-Auth-Username", "X-Auth-UserId", "X-Auth-Roles", "X-Customer-Id", "X-Tenant-Id");
+            "X-Auth-Username", "X-Auth-UserId", "X-Auth-Roles", "X-Customer-Id", "X-Tenant-Id", "X-Internal-Service");
 
     private final JwtTokenProvider jwtTokenProvider;
     private final GatewayIdentityService identities;

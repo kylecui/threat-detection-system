@@ -17,7 +17,7 @@ import numpy as np
 
 from app.config import settings
 from app.features.extractor import FeatureExtractor
-from app.models.schemas import AggregatedAttackData
+from app.models.schemas import AggregatedAttackData, customer_model_dir
 from app.serving.scorer import reconstruction_to_anomaly_score
 from app.training.bigru_trainer import (
     build_sequences_from_features,
@@ -62,9 +62,16 @@ class TrainingPipeline:
         self.alpha_candidates = alpha_candidates or [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
         self.min_seq_len = min_seq_len
         self.max_seq_len = MAX_SEQ_LENS.get(tier, 32)
-        self.customer_id = customer_id
-        self._model_subdir = self.model_dir / (customer_id if customer_id else "global")
+        self.customer_id = None if not customer_id or customer_id.lower() == "global" else customer_id
+        self._model_subdir = customer_model_dir(self.model_dir, self.customer_id or "global")
         self._metrics: Dict[str, object] = {}
+
+    def _model_path(self, filename: str) -> Path:
+        directory = customer_model_dir(self.model_dir, self.customer_id or "global")
+        model = (directory / filename).resolve()
+        if not model.is_relative_to(directory):
+            raise ValueError("Invalid model output path")
+        return model
 
     def run(self) -> Dict[str, object]:
         start = time.monotonic()
@@ -117,7 +124,7 @@ class TrainingPipeline:
         from app.models.autoencoder import ThreatAutoencoder
 
         model = train_autoencoder(features, self.ae_epochs)
-        out_path = self._model_subdir / f"autoencoder_v1_tier{self.tier}.onnx"
+        out_path = self._model_path(f"autoencoder_v1_tier{self.tier}.onnx")
         export_onnx(model, out_path)
 
         self._metrics["autoencoder_epochs"] = self.ae_epochs
@@ -208,7 +215,7 @@ class TrainingPipeline:
             epochs=self.bigru_epochs,
         )
 
-        out_path = self._model_subdir / f"bigru_v1_tier{self.tier}.onnx"
+        out_path = self._model_path(f"bigru_v1_tier{self.tier}.onnx")
         export_bigru_onnx(
             model, out_path, self.max_seq_len, optimal_alpha=optimal_alpha
         )

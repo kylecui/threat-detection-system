@@ -73,11 +73,12 @@ class RbacAuthorizationFilterTest {
 
     @Test
     void customerReadinessAlwaysUsesTheAuthenticatedCustomer() {
-        var exchange = readiness("CUSTOMER_ADMIN", "?customer_id=other&customerId=also-other");
+        var exchange = readiness("CUSTOMER_ADMIN", "?customer_id=other&customerId=also-other&customer_ids=other&customer_ids=third");
         filter.filter(exchange, scoped -> {
             var params = scoped.getRequest().getQueryParams();
             assertThat(params.get("customer_id")).containsExactly("customer-1");
             assertThat(params.get("customerId")).containsExactly("customer-1");
+            assertThat(params.get("customer_ids")).containsExactly("customer-1");
             return Mono.empty();
         }).block();
         assertThat(exchange.getResponse().getStatusCode()).isNull();
@@ -109,7 +110,7 @@ class RbacAuthorizationFilterTest {
         when(rows.one()).thenReturn(Mono.just(true), Mono.just(false));
         var tenantFilter = new RbacAuthorizationFilter(database);
 
-        var allowed = readiness("TENANT_ADMIN", "?customer_id=customer-1&customerId=other");
+        var allowed = readiness("TENANT_ADMIN", "?customer_id=customer-1&customerId=customer-1");
         tenantFilter.filter(allowed, scoped -> {
             var params = scoped.getRequest().getQueryParams();
             assertThat(params.get("customer_id")).containsExactly("customer-1");
@@ -118,7 +119,8 @@ class RbacAuthorizationFilterTest {
         }).block();
         assertThat(allowed.getResponse().getStatusCode()).isNull();
 
-        var denied = readiness("TENANT_ADMIN", "?customerId=other");
+        var denied = readiness("TENANT_ADMIN", "?customer_id=customer-1&customerId=other");
+        when(rows.one()).thenReturn(Mono.just(true), Mono.just(false));
         var forwarded = new AtomicBoolean();
         tenantFilter.filter(denied, scoped -> {
             forwarded.set(true);
@@ -126,6 +128,38 @@ class RbacAuthorizationFilterTest {
         }).block();
         assertThat(denied.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(forwarded).isFalse();
+
+        when(rows.one()).thenReturn(Mono.just(true), Mono.just(false));
+        var plural = MockServerWebExchange.from(MockServerHttpRequest.get(
+                        "/api/v1/assessment/grouped/tenant?customer_ids=customer-1,other")
+                .header("X-Auth-Roles", "TENANT_ADMIN").header("X-Tenant-Id", "1").build());
+        tenantFilter.filter(plural, ignored -> {
+            throw new AssertionError("Cross-tenant request was forwarded");
+        }).block();
+        assertThat(plural.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void internalLogEndpointsAreClosedToExternalCallers() {
+        for (String path : List.of("/api/v1/logs/batch", "/api/v1/logs/stats/reset")) {
+            var request = MockServerWebExchange.from(MockServerHttpRequest.post(path)
+                    .header("X-Auth-Roles", "SUPER_ADMIN").build());
+            filter.filter(request, ignored -> { throw new AssertionError("Internal endpoint was forwarded"); }).block();
+            assertThat(request.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        }
+    }
+
+    @Test
+    void tenantAdminCanReadIntelligenceButCannotWriteIt() {
+        for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE)) {
+            var request = MockServerWebExchange.from(MockServerHttpRequest
+                    .method(method, "/api/v1/threat-intel/indicators/10")
+                    .header("X-Auth-Roles", "TENANT_ADMIN").header("X-Tenant-Id", "1").build());
+            AtomicBoolean forwarded = new AtomicBoolean();
+            filter.filter(request, ignored -> { forwarded.set(true); return Mono.empty(); }).block();
+            assertThat(forwarded.get()).isEqualTo(HttpMethod.GET.equals(method));
+            if (!forwarded.get()) assertThat(request.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        }
     }
 
     private MockServerWebExchange readiness(String role, String query) {

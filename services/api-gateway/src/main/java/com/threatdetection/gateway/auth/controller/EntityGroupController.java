@@ -7,6 +7,7 @@ import com.threatdetection.gateway.auth.repository.ConfigInheritanceRepository;
 import com.threatdetection.gateway.auth.repository.EntityGroupMemberRepository;
 import com.threatdetection.gateway.auth.repository.EntityGroupRepository;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
+import com.threatdetection.gateway.auth.service.CustomerScope;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -14,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
@@ -31,6 +33,7 @@ public class EntityGroupController {
     private final EntityGroupMemberRepository entityGroupMemberRepository;
     private final ConfigInheritanceRepository configInheritanceRepository;
     private final JwtTokenProvider jwtTokenProvider;
+    private final CustomerScope customerScope;
 
     @GetMapping
     public Mono<ResponseEntity<List<Map<String, Object>>>> listGroups(ServerWebExchange exchange) {
@@ -245,7 +248,8 @@ public class EntityGroupController {
                                     .addedAt(LocalDateTime.now())
                                     .build();
 
-                            return entityGroupMemberRepository.save(member)
+                            return requireMemberScope(caller, member)
+                                    .then(Mono.defer(() -> entityGroupMemberRepository.save(member)))
                                     .map(saved -> {
                                         log.info("Added member to group id={}: entityType={}, entityId={}, by user {}",
                                                 groupId, entityType, entityId, caller.userId);
@@ -318,9 +322,12 @@ public class EntityGroupController {
                             }
 
                             LocalDateTime now = LocalDateTime.now();
-                            return entityGroupMemberRepository.findByGroupId(groupId)
-                                    .flatMap(member -> upsertInheritance(member, configType, lockMode, caller.userId, now))
-                                    .collectList()
+                            return entityGroupMemberRepository.findByGroupId(groupId).collectList()
+                                    .flatMap(members -> Flux.fromIterable(members)
+                                            .concatMap(member -> requireMemberScope(caller, member))
+                                            .thenMany(Flux.fromIterable(members).flatMap(member ->
+                                                    upsertInheritance(member, configType, lockMode, caller.userId, now)))
+                                            .collectList())
                                     .map(updated -> {
                                         log.info("Batch assigned config inheritance groupId={}, configType={}, lockMode={}, count={}, by user {}",
                                                 groupId, configType, lockMode, updated.size(), caller.userId);
@@ -336,6 +343,16 @@ public class EntityGroupController {
                         .defaultIfEmpty(ResponseEntity.notFound().build()))
                 .onErrorResume(SecurityException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).build()));
+    }
+
+    private Mono<Void> requireMemberScope(CallerContext caller, EntityGroupMember member) {
+        if (caller.roles.contains("SUPER_ADMIN")) return Mono.empty();
+        if (caller.roles.contains("TENANT_ADMIN") && "customer".equals(member.getEntityType())) {
+            return customerScope.containsEntity(caller.tenantId, member.getEntityId())
+                    .flatMap(allowed -> allowed ? Mono.empty()
+                            : Mono.error(new SecurityException("Customer outside tenant")));
+        }
+        return Mono.error(new SecurityException("Entity outside caller scope"));
     }
 
     private Mono<ConfigInheritance> upsertInheritance(
@@ -376,11 +393,8 @@ public class EntityGroupController {
         if (caller.roles.contains("SUPER_ADMIN")) {
             return true;
         }
-        if (caller.roles.contains("TENANT_ADMIN")
-                && caller.tenantId != null
-                && group.getTenantId() != null
-                && caller.tenantId.equals(group.getTenantId())) {
-            return true;
+        if (caller.roles.contains("TENANT_ADMIN")) {
+            return caller.tenantId != null && caller.tenantId.equals(group.getTenantId());
         }
         return group.getCreatedBy() != null && group.getCreatedBy().equals(caller.userId);
     }

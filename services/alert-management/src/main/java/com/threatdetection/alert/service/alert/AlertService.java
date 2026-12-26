@@ -96,6 +96,15 @@ public class AlertService {
     /**
      * 根据ID查找告警
      */
+    public boolean belongsToCustomer(Long id, String customer) {
+        return customer != null && !customer.isBlank() && alertRepository.belongsToCustomer(id, customer);
+    }
+
+    public boolean belongsToTenant(Long id, Long tenant, String customer) {
+        return tenant != null && tenant > 0 && alertRepository.belongsToTenant(
+                id, tenant, customer == null || customer.isBlank() ? null : customer);
+    }
+
     public Optional<Alert> findById(Long id) {
         return alertRepository.findById(id);
     }

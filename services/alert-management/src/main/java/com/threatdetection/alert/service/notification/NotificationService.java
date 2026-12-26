@@ -140,7 +140,8 @@ public class NotificationService {
     }
 
     private void sendWebhook(Notification notification) {
-        postWebhook(notification.getRecipient(),notification.getCustomerId(),createWebhookPayload(notification),null).block();
+        postWebhook(notification.getRecipient(), notification.getCustomerId(), createWebhookPayload(notification), null)
+                .block(Duration.ofSeconds(10));
     }
 
     public boolean sendSecurityReport(String customer, String id, Map<String, String> payload) {
@@ -153,11 +154,7 @@ public class NotificationService {
 
     private Mono<ResponseEntity<Void>> postWebhook(String recipient, String customer, Object payload, String idempotencyKey) {
         Map<String,String> configuredHeaders=resolveWebhookHeaders(customer);
-        return webClientBuilder.build().post().uri(recipient)
-                .headers(headers->{
-                    configuredHeaders.forEach(headers::set);
-                    if (idempotencyKey!=null) headers.set("Idempotency-Key",idempotencyKey);
-                }).bodyValue(payload).retrieve().toBodilessEntity();
+        return WebhookClient.post(webClientBuilder, recipient, payload, configuredHeaders, idempotencyKey);
     }
 
     private Map<String, String> resolveWebhookHeaders(String customerId) {

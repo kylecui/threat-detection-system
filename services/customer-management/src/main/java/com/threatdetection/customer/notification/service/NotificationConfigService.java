@@ -10,8 +10,13 @@ import com.threatdetection.customer.notification.repository.NotificationConfigRe
 import com.threatdetection.customer.repository.CustomerRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.net.UnknownHostException;
+import java.util.LinkedHashMap;
 
 
 /**
@@ -64,7 +69,9 @@ public class NotificationConfigService {
                         .emailRecipients("[]")
                         .build());
 
-        // 更新字段
+        // Validate submitted destinations before mutating a managed entity.
+        validateWebhook(request.getWebhookUrl() == null ? config.getWebhookUrl() : request.getWebhookUrl());
+        validateWebhook(request.getSlackWebhookUrl() == null ? config.getSlackWebhookUrl() : request.getSlackWebhookUrl());
         updateConfigFromRequest(config, request);
 
         // 保存
@@ -93,6 +100,15 @@ public class NotificationConfigService {
     /**
      * 从请求更新配置实体
      */
+    private static void validateWebhook(String url) {
+        if (url == null || url.isBlank()) return;
+        try {
+            WebhookPolicy.resolveAllowed(WebhookPolicy.destination(url).getHost());
+        } catch (IllegalArgumentException | UnknownHostException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Webhook destination is invalid or not permitted");
+        }
+    }
+
     private void updateConfigFromRequest(NotificationConfig config, NotificationConfigRequest request) {
         // 邮件配置
         if (request.getEmailEnabled() != null) {
@@ -129,7 +145,11 @@ public class NotificationConfigService {
             config.setWebhookUrl(request.getWebhookUrl());
         }
         if (request.getWebhookHeaders() != null) {
-            config.setWebhookHeaders(toJson(request.getWebhookHeaders()));
+            var safeHeaders = new LinkedHashMap<String, String>();
+            request.getWebhookHeaders().forEach((name, value) -> {
+                if (WebhookPolicy.isAllowedHeader(name)) safeHeaders.put(name, value);
+            });
+            config.setWebhookHeaders(toJson(safeHeaders));
         }
 
         // 告警级别过滤

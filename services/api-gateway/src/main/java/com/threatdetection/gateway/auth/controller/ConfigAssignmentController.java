@@ -5,6 +5,8 @@ import com.threatdetection.gateway.auth.entity.LlmProvider;
 import com.threatdetection.gateway.auth.repository.ConfigAssignmentRepository;
 import com.threatdetection.gateway.auth.repository.LlmProviderRepository;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
+import com.threatdetection.gateway.auth.service.CustomerScope;
+import com.threatdetection.gateway.auth.service.LlmProviderAccess;
 import io.r2dbc.postgresql.codec.Json;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,17 +32,14 @@ public class ConfigAssignmentController {
     private final ConfigAssignmentRepository assignmentRepository;
     private final LlmProviderRepository providerRepository;
     private final JwtTokenProvider jwtTokenProvider;
+    private final CustomerScope customerScope;
 
     @GetMapping("/{customerId}")
     public Mono<ResponseEntity<Map<String, Object>>> getAssignment(
             @PathVariable String customerId, ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireCustomerScope(caller, customerId))
                 .flatMap(caller -> {
-                    if (!canViewCustomer(caller, customerId)) {
-                        return Mono.<ResponseEntity<Map<String, Object>>>just(
-                                ResponseEntity.status(HttpStatus.FORBIDDEN).build());
-                    }
-
                     return assignmentRepository.findByCustomerId(customerId)
                             .flatMap(assignment -> {
                                 Mono<LlmProvider> providerMono = assignment.getLlmProviderId() != null
@@ -48,6 +47,8 @@ public class ConfigAssignmentController {
                                         : Mono.empty();
 
                                 return providerMono
+                                        .filter(provider -> caller.roles.contains("SUPER_ADMIN")
+                                                || LlmProviderAccess.canUse(provider, caller.userId, caller.tenantId))
                                         .map(provider -> buildAssignmentResponse(assignment, provider))
                                         .defaultIfEmpty(buildAssignmentResponse(assignment, null));
                             })
@@ -68,6 +69,7 @@ public class ConfigAssignmentController {
             @RequestBody Map<String, Object> body,
             ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireCustomerScope(caller, customerId))
                 .flatMap(caller -> {
                     if (!canAssign(caller)) {
                         return Mono.<ResponseEntity<Map<String, Object>>>just(
@@ -149,6 +151,7 @@ public class ConfigAssignmentController {
     public Mono<ResponseEntity<Map<String, Object>>> unassign(
             @PathVariable String customerId, ServerWebExchange exchange) {
         return extractCaller(exchange)
+                .flatMap(caller -> requireCustomerScope(caller, customerId))
                 .flatMap(caller -> {
                     if (!canAssign(caller)) {
                         return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
@@ -178,7 +181,12 @@ public class ConfigAssignmentController {
                                 .<List<Map<String, Object>>>build());
                     }
 
-                    return assignmentRepository.findAll()
+                    boolean superAdmin = caller.roles.contains("SUPER_ADMIN");
+                    if (!superAdmin && (caller.tenantId == null || caller.tenantId <= 0)) {
+                        return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN).<List<Map<String, Object>>>build());
+                    }
+                    return (superAdmin ? assignmentRepository.findAll()
+                            : assignmentRepository.findAllByTenantId(caller.tenantId))
                             .map(a -> {
                                 Map<String, Object> map = new HashMap<>();
                                 map.put("id", a.getId());
@@ -222,12 +230,17 @@ public class ConfigAssignmentController {
         return result;
     }
 
-    private boolean canViewCustomer(CallerContext caller, String customerId) {
-        if (caller.roles.contains("SUPER_ADMIN")) return true;
-        if (caller.roles.contains("TENANT_ADMIN")) return true;
-        return (caller.roles.contains("CUSTOMER_USER") || caller.roles.contains("CUSTOMER_ADMIN"))
-                && caller.customerId != null
-                && caller.customerId.equals(customerId);
+    private Mono<CallerContext> requireCustomerScope(CallerContext caller, String customerId) {
+        if (caller.roles.contains("SUPER_ADMIN")) return Mono.just(caller);
+        if (caller.roles.contains("TENANT_ADMIN")) {
+            return customerScope.containsCustomer(caller.tenantId, customerId)
+                    .filter(Boolean.TRUE::equals)
+                    .map(allowed -> caller)
+                    .switchIfEmpty(Mono.error(new SecurityException("Customer outside tenant")));
+        }
+        if ((caller.roles.contains("CUSTOMER_USER") || caller.roles.contains("CUSTOMER_ADMIN"))
+                && customerId.equals(caller.customerId)) return Mono.just(caller);
+        return Mono.error(new SecurityException("Customer outside caller scope"));
     }
 
     private boolean canAssign(CallerContext caller) {

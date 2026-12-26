@@ -42,7 +42,8 @@ class TireConfigControllerTest {
         when(assignments.findByCustomerIdForUpdate("customer-a")).thenReturn(Mono.just(existing));
         when(assignments.save(any(ConfigAssignment.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
 
-        var response = new ConfigAssignmentController(assignments, providers, jwt)
+        var response = new ConfigAssignmentController(assignments, providers, jwt,
+                        mock(com.threatdetection.gateway.auth.service.CustomerScope.class))
                 .assign("customer-a", Map.of("tireApiKeys", updates()), exchange("SUPER_ADMIN")).block();
 
         assertEquals(HttpStatus.OK, response.getStatusCode());

@@ -7,6 +7,7 @@ import com.threatdetection.gateway.auth.repository.ConfigAssignmentRepository;
 import com.threatdetection.gateway.auth.repository.LlmProviderRepository;
 import com.threatdetection.gateway.auth.repository.UserConfigRepository;
 import com.threatdetection.gateway.auth.service.JwtTokenProvider;
+import com.threatdetection.gateway.auth.service.LlmProviderAccess;
 import io.r2dbc.postgresql.codec.Json;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -142,17 +143,19 @@ public class UserConfigController {
 
                         final Long fProviderId = llmProviderId;
 
-                        Mono<Boolean> providerValid = fProviderId != null
-                                ? providerRepository.findById(fProviderId)
-                                        .map(p -> true)
-                                        .defaultIfEmpty(false)
-                                : Mono.just(true);
+                        Mono<HttpStatus> providerStatus = fProviderId == null ? Mono.just(HttpStatus.OK)
+                                : providerRepository.findById(fProviderId)
+                                        .map(provider -> LlmProviderAccess.canUse(provider, caller.userId, caller.tenantId)
+                                                ? HttpStatus.OK : HttpStatus.FORBIDDEN)
+                                        .defaultIfEmpty(HttpStatus.BAD_REQUEST);
 
-                        return providerValid.flatMap(valid -> {
-                            if (!valid) {
+                        return providerStatus.flatMap(status -> {
+                            if (status == HttpStatus.BAD_REQUEST) {
                                 return Mono.just(ResponseEntity.badRequest()
-                                        .body(Map.<String, Object>of("error",
-                                                "LLM provider not found: " + fProviderId)));
+                                        .body(Map.<String, Object>of("error", "LLM provider not found: " + fProviderId)));
+                            }
+                            if (status == HttpStatus.FORBIDDEN) {
+                                return Mono.just(ResponseEntity.status(status).<Map<String, Object>>build());
                             }
 
                             return userConfigRepository.findByUserIdForUpdate(caller.userId)
@@ -273,6 +276,7 @@ public class UserConfigController {
 
                                 if (resolvedLlmProviderId != null) {
                                     return providerRepository.findById(resolvedLlmProviderId)
+                                            .filter(provider -> LlmProviderAccess.canUse(provider, caller.userId, caller.tenantId))
                                             .map(provider -> {
                                                 result.put("providerName", provider.getName());
                                                 result.put("providerModel", provider.getModel());

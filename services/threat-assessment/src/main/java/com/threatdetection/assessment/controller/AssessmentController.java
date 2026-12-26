@@ -132,13 +132,22 @@ public class AssessmentController {
                description = "Retrieve detailed information about a specific threat assessment")
     public ResponseEntity<ThreatAssessmentDetailResponse> getAssessment(
             @Parameter(description = "Assessment ID", required = true)
-            @PathVariable Long assessmentId) {
+            @PathVariable Long assessmentId,
+            @RequestHeader(name = "X-Auth-Roles", defaultValue = "") String roles,
+            @RequestHeader(name = "X-Customer-Id", defaultValue = "") String customerId,
+            @RequestHeader(name = "X-Tenant-Id", required = false) Long tenantId) {
         
         logger.debug("Retrieving assessment: id={}", assessmentId);
 
         try {
             ThreatAssessmentDetailResponse response = threatQueryService.getAssessmentDetail(assessmentId);
-            return ResponseEntity.ok(response);
+            var callerRoles = List.of(roles.split(","));
+            boolean allowed = callerRoles.contains("SUPER_ADMIN")
+                    || (callerRoles.contains("TENANT_ADMIN")
+                        ? threatQueryService.customerBelongsToTenant(response.getCustomerId(), tenantId)
+                        : (callerRoles.contains("CUSTOMER_ADMIN") || callerRoles.contains("CUSTOMER_USER"))
+                            && !customerId.isBlank() && customerId.equals(response.getCustomerId()));
+            return allowed ? ResponseEntity.ok(response) : ResponseEntity.status(403).build();
         } catch (IllegalArgumentException e) {
             logger.warn("Assessment not found: id={}", assessmentId);
             return ResponseEntity.notFound().build();

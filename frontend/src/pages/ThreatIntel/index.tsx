@@ -68,8 +68,7 @@ function isFeedPollable(feed: ThreatFeed): boolean {
 const ThreatIntel = () => {
   const { t } = useTranslation();
   const indicatorTableToolbar = useProTableToolbar();
-  const { isSuperAdmin, isTenantAdmin } = usePermission();
-  const canWrite = isSuperAdmin || isTenantAdmin;
+  const { isSuperAdmin: canWrite } = usePermission();
   const actionRef = useRef<ActionType>();
   const [statistics, setStatistics] = useState<IntelStatistics | null>(null);
   const [lookupIp, setLookupIp] = useState("");

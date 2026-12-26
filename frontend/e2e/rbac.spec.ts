@@ -65,6 +65,21 @@ test.describe('RBAC menu visibility and route access', () => {
     await expect(feed.getByRole('button', { name: 'Poll' })).toHaveCount(0);
   });
 
+  test('TENANT_ADMIN can read intelligence without platform write controls', async ({ page }) => {
+    await setAuthState(page, 'TENANT_ADMIN');
+    await gotoReady(page, '/investigate/intel');
+    const indicator = page.getByRole('row').filter({ hasText: '198.51.100.23' });
+    await expect(indicator).toBeVisible();
+    await expect(indicator.getByRole('button', { name: 'Record Recurrence' })).toHaveCount(0);
+    await expect(indicator.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+
+    await page.getByRole('tab', { name: 'Feed Management' }).click();
+    const feed = page.getByRole('row').filter({ hasText: 'Abuse IP blocklist' });
+    await expect(feed).toBeVisible();
+    await expect(feed.getByRole('switch')).toHaveCount(0);
+    await expect(feed.getByRole('button', { name: 'Poll' })).toHaveCount(0);
+  });
+
   test('direct access to restricted route is blocked for CUSTOMER_USER', async ({ page }) => {
     await setAuthState(page, 'CUSTOMER_USER');
     await gotoReady(page, '/admin/tenants');

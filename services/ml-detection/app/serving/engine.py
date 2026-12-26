@@ -9,6 +9,8 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 import onnxruntime as ort
 
+from app.models.schemas import customer_model_dir, validate_customer_id
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CUSTOMER_CACHE_SIZE = 50
@@ -32,6 +34,13 @@ class _CustomerModelCache:
         self._optimal_alphas: Dict[Tuple[str, int], float] = {}
         self._lock = threading.RLock()
 
+    def _model_path(self, customer_id: str, filename: str) -> Path:
+        directory = customer_model_dir(self._model_dir, customer_id)
+        model = (directory / filename).resolve()
+        if not model.is_relative_to(directory):
+            raise ValueError("Invalid customer model path")
+        return model
+
     def _evict_if_needed(self, cache: OrderedDict) -> None:
         while len(cache) > self._max_size:
             cache.popitem(last=False)
@@ -47,7 +56,7 @@ class _CustomerModelCache:
                     key, default_threshold
                 )
 
-            ae_path = self._model_dir / customer_id / f"autoencoder_v1_tier{tier}.onnx"
+            ae_path = self._model_path(customer_id, f"autoencoder_v1_tier{tier}.onnx")
             if not ae_path.exists():
                 return None
 
@@ -80,7 +89,7 @@ class _CustomerModelCache:
                 self._bigru_sessions.move_to_end(key)
                 return self._bigru_sessions[key], self._optimal_alphas.get(key, 0.6)
 
-            bigru_path = self._model_dir / customer_id / f"bigru_v1_tier{tier}.onnx"
+            bigru_path = self._model_path(customer_id, f"bigru_v1_tier{tier}.onnx")
             if not bigru_path.exists():
                 return None
 
@@ -105,6 +114,8 @@ class _CustomerModelCache:
             return session, alpha
 
     def invalidate(self, customer_id: Optional[str] = None) -> None:
+        if customer_id is not None:
+            validate_customer_id(customer_id)
         with self._lock:
             if customer_id is None:
                 self._ae_sessions.clear()

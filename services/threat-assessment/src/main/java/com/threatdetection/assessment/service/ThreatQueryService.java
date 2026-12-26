@@ -111,6 +111,11 @@ public class ThreatQueryService {
      * @param id 评估ID
      * @return 评估详情
      */
+    public boolean customerBelongsToTenant(String customerId, Long tenantId) {
+        return tenantId != null && tenantId > 0 && customerId != null && overviewStore != null
+                && tenantId.equals(overviewStore.tenantForCustomer(customerId));
+    }
+
     public ThreatAssessmentDetailResponse getAssessmentDetail(Long id) {
         log.debug("Getting assessment detail: id={}", id);
         
